@@ -15,10 +15,9 @@
     },
     "vcs": {
       "origin": "github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_phoenix-staging.json",
-      "hash": "c9a3dbe28754e8cfc9ee1e2b807cbe751df2055a7a69a312bb043b10332863ad",
-      "matchesDeployed": false,
-      "file": "vcs.json",
-      "verbatim": "vcs.json"
+      "hash": "0ce27a8950c4a40472c4619781249c010ed99a551429e028447354bdf2e4fe55",
+      "matchesDeployed": true,
+      "verbatim": "idl.json"
     }
   }
 }

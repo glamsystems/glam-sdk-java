@@ -15,10 +15,9 @@
     },
     "vcs": {
       "origin": "github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_neutral-staging.json",
-      "hash": "3097864c69336fd643bf8f3971d117369de3261ce9c71225d17176f1a6a4554f",
-      "matchesDeployed": false,
-      "file": "vcs.json",
-      "verbatim": "vcs.json"
+      "hash": "a2fa08a5d0282844584ca12b22eaa13041efd6340d1e85203cbe155b607d782d",
+      "matchesDeployed": true,
+      "verbatim": "idl.json"
     }
   }
 }

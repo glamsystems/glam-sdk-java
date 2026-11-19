@@ -171,15 +171,6 @@ public final class GlamMintPDAs {
     ), associatedTokenAccountProgram);
   }
 
-  /// @param gstge5RzNEGQwpwBPKTJbP9yczoFEzzm5upSSsie9fX the program the address is derived under, gstge5RzNEGQwpwBPKTJbP9yczoFEzzm5upSSsie9fX
-  public static ProgramDerivedAddress observationStatePDA(final PublicKey gstge5RzNEGQwpwBPKTJbP9yczoFEzzm5upSSsie9fX,
-                                                          final PublicKey glamStateAccount) {
-    return PublicKey.findProgramAddress(List.of(
-      "observation-state".getBytes(US_ASCII),
-      glamStateAccount.toByteArray()
-    ), gstge5RzNEGQwpwBPKTJbP9yczoFEzzm5upSSsie9fX);
-  }
-
   /// @param associatedTokenAccountProgram the program the address is derived under, ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL
   public static ProgramDerivedAddress protocolFeeAuthorityAtaPDA(final PublicKey associatedTokenAccountProgram,
                                                                  final PublicKey protocolFeeAuthorityAccount,

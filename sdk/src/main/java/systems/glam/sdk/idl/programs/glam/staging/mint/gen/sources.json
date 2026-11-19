@@ -1,21 +1,21 @@
 {
   "program": "gstgm1M39mhgnvgyScGUDRwNn5kNVSd97hTtyow1Et5",
   "deployed": "metadata",
-  "lastDeploySlot": 457063078,
+  "lastDeploySlot": 471121682,
   "programDataState": "upgradeable",
   "programDataStateSlot": 439884391,
-  "programDataPayloadSha256": "57cd569710f84d543d5b8b7696681ec5dc9acf6054d471b4405f4fca73922348",
+  "programDataPayloadSha256": "44a81a64fc9cde270dce8ba38a91a4fa32510b6d7e2b1043fe802ca4f839baae",
   "programDataPayloadLength": 2029536,
   "channels": {
     "metadata": {
       "origin": "4UoFHn9Z68o8nxXNiMQuj8NFtkowq1ZtNM8vBSH3uWr9",
-      "hash": "018367861b8189d6b23f2956ea0f949d60ddbd44206672775e51b7a748df8a24",
+      "hash": "61042a85ef19739f288abe29bb2d81ff6cdeceb1d756315bab66d0967fedba89",
       "matchesDeployed": true,
       "verbatim": "idl.json"
     },
     "vcs": {
       "origin": "github:glamsystems/glam-sdk-ts-legacy@main/idl/glam_mint-staging.json",
-      "hash": "20e980b296645cc7d9de44c6afc5c9fc483309b2a945c6d1557d12dc3f9303d8",
+      "hash": "78224fb2448d1e70034fae8ad6568e105cfee3bad7bfafa550b064e9201db867",
       "matchesDeployed": false,
       "file": "vcs.json",
       "verbatim": "vcs.json"

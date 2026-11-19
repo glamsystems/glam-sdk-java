@@ -15,10 +15,9 @@
     },
     "vcs": {
       "origin": "github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_marginfi-staging.json",
-      "hash": "7a7e7d443a49537604783595e3c968f5a61a8219467aeea7bf6cb3d6a470732f",
-      "matchesDeployed": false,
-      "file": "vcs.json",
-      "verbatim": "vcs.json"
+      "hash": "4634c4a405ea0bada1e58eda87eb33517ede90f2bb94abe2e4f4fe29961c14c0",
+      "matchesDeployed": true,
+      "verbatim": "idl.json"
     }
   }
 }

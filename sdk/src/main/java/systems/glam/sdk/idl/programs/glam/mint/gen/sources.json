@@ -15,7 +15,7 @@
     },
     "vcs": {
       "origin": "github:glamsystems/glam-sdk-ts-legacy@main/idl/glam_mint.json",
-      "hash": "c85fe747d1d778608653e7a396be2169dce6d6efb27fb2cb5f5842ea24562034",
+      "hash": "b0ac985e628a3857d8092b3819b264fa05b6f86f33ec4d6a79f003afe698145f",
       "matchesDeployed": false,
       "file": "vcs.json",
       "verbatim": "vcs.json"

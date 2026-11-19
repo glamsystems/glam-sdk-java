@@ -15,10 +15,9 @@
     },
     "vcs": {
       "origin": "github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_bridge-staging.json",
-      "hash": "ea8dfcf463b295609fdb8f57331df0484febd50c549aa5da98b1c2e8c9dfb9cb",
-      "matchesDeployed": false,
-      "file": "vcs.json",
-      "verbatim": "vcs.json"
+      "hash": "7ff9550264a450ad019c61dbabc76b7507a9fd4e4f5d90e49fecea24803f37a5",
+      "matchesDeployed": true,
+      "verbatim": "idl.json"
     }
   }
 }

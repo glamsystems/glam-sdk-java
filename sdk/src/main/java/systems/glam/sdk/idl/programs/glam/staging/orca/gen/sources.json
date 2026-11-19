@@ -15,10 +15,9 @@
     },
     "vcs": {
       "origin": "github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_orca-staging.json",
-      "hash": "df322b3ca80e40a6120074019abe4bcebd29da66d0802535a72cfa56eaa1c504",
-      "matchesDeployed": false,
-      "file": "vcs.json",
-      "verbatim": "vcs.json"
+      "hash": "33699b1f0309fac2cb4405d83185603344127c561fe69d26d962df79982d1fef",
+      "matchesDeployed": true,
+      "verbatim": "idl.json"
     }
   }
 }
