@@ -293,12 +293,17 @@
         "path": "idl/ext_bridge-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -322,12 +327,17 @@
         "path": "idl/ext_exponent-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -351,12 +361,17 @@
         "path": "idl/ext_rpi-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -380,12 +395,17 @@
         "path": "idl/ext_jupiter-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -408,6 +428,9 @@
         "path": "idl/ext_kamino-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
@@ -443,7 +466,9 @@
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "ERROR",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": [
             {
               "refType": "AccountType",
@@ -466,12 +491,17 @@
         "path": "idl/ext_loopscale-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -495,12 +525,17 @@
         "path": "idl/ext_marginfi-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -523,12 +558,17 @@
         "path": "idl/ext_marinade-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -551,12 +591,17 @@
         "path": "idl/glam_mint-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -580,12 +625,17 @@
         "path": "idl/ext_neutral-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -609,12 +659,17 @@
         "path": "idl/ext_orca-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -638,12 +693,17 @@
         "path": "idl/ext_phoenix-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -679,12 +739,17 @@
         "path": "idl/ext_spl-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": [
             {
               "refType": "AccountType",
@@ -707,12 +772,17 @@
         "path": "idl/ext_stake_pool-staging.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "gstgptmbgJVi5f8ZmSRVZjZkDQwqKa3xWuUtD5WmJHz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
