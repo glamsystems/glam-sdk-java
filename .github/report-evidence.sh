@@ -8,8 +8,8 @@
 # Movement is an event: the run that first sees it is the only one that reports it, so
 # evidence a commit fails to carry is unrecoverable one generation later. In idl-clients
 # the gate had fired on six of the thirty commits before it existed, each discovered a
-# generation too late; in glam-sdk-java a ten-record redeploy pickup (92318b2) lost its
-# report the same way before the gate arrived there.
+# generation too late; in another consumer a ten-record redeploy pickup lost its report
+# the same way before the gate arrived there.
 #
 # CANONICAL COPY — this file lives in idl-src-gen, beside the serializer whose output it
 # reads. The KEYS set and the anchored one-key-per-line greps below are contracts with
@@ -32,7 +32,7 @@
 #   * The report carries no timestamp by design, so two consecutive no-movement runs
 #     write it byte-identical. A file-level check would demand a diff that must not exist.
 #   * A top-level key can *appear* in every record at once when the record format grows
-#     a field (glam-sdk-java 1fee3f8: a first `programDataPayloadSha256` in all 24
+#     a field (another consumer: a first `programDataPayloadSha256` in all 24
 #     records, not one `-` line among them, and a generation behind every record).
 #     Introduction is the schema moving, not the program, so a top-level key implies
 #     movement only when the record also *lost* a value for it. A channel `hash` counts
@@ -637,7 +637,7 @@ fi
 # very ref it audits, and a local range audit runs where the corpus lives — so a hard
 # error here, never a quiet pass. A repository with no tracked records has nothing for
 # this audit to protect, and an untracked report cannot carry evidence into any
-# commit: glam-sdk-java's whitelist .gitignore swallowed both report files at its
+# commit: another consumer's whitelist .gitignore swallowed both report files at its
 # 2026-08-20 record commit (the three earlier record commits predate the generator
 # writing a report by default and carried none to lose), and the movement that cost is
 # what this guard names. Hook mode guards each pushed tip's tree instead (tip_guard
