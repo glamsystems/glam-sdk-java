@@ -175,12 +175,19 @@
         "path": "idl/ext_marinade.json"
       },
       "generateNext": true,
+      "externalTypes": {
+        "EngineField": "systems.glam.sdk.idl.programs.glam.protocol.gen.types.EngineField",
+        "StateAccount": "systems.glam.sdk.idl.programs.glam.protocol.gen.types.StateAccount"
+      },
       "typeRefs": [
         {
           "refProgram": "GLAMpaME8wdTEzxtiYEAa5yD8fZbxZiz2hNtV58RZiEz",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "EngineField",
+            "StateAccount"
+          ],
           "explicitRules": []
         },
         {
@@ -592,6 +599,7 @@
       },
       "generateNext": true,
       "externalTypes": {
+        "GlobalConfig": "systems.glam.sdk.idl.programs.glam.config.gen.types.GlobalConfig",
         "StateAccount": "systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount"
       },
       "typeRefs": [
@@ -608,7 +616,9 @@
           "refProgram": "gConFzxKL9USmwTdJoeQJvfKmqhJ2CyUaXTyQ8v9TGX",
           "srcMismatch": "WARN_KEEP_LOCAL",
           "matchOnTypeName": true,
-          "excludeTypes": [],
+          "excludeTypes": [
+            "GlobalConfig"
+          ],
           "explicitRules": []
         }
       ]
