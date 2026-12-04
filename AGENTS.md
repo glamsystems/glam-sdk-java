@@ -296,15 +296,35 @@ semantics for the installed plugin version.
 **Ownership.** The pre-release `hardeningCertify` (or `:hardeningCertifyAll`,
 every project in one invocation) and the `fuzzAll` campaign are owned by the
 **local release checklist**, not CI, so certify and fuzz locally before
-deciding to release. Before them, idl-src-gen's release checklist passes at an
-idl-src-gen commit and this repository regenerates with it: an empty diff shows
-the committed sources are that commit's output, and otherwise the regeneration
-is committed, naming the commit (the scheduled job only monitors and never
-commits). This repository's certification and fuzzing run from a clean
-`git worktree add --detach <path> <commit>` of the commit being released, so
-no source input outside that tree reaches them; user-level Gradle properties
-still do, so check that `savaBuildIdentity` reports no local override, that
-no `glamMappingsDir` is set and that no `org.gradle.dependency.verification`
+deciding to release. What ships is the commit GitHub creates when it
+squash-merges the release pull request, which does not exist while the checklist
+runs. So the checklist runs in a detached worktree of the pull request's head
+(`git worktree add --detach <dir> <head>`), kept until the merge, and only while
+that head's parent is `origin/main`'s tip: the squash commit then has the head's
+tree, the tree a certification receipt records (`gitTree`). Immediately before
+merging, confirm that the head is unchanged and its parent is still
+`origin/main`'s tip; otherwise run the checklist again at the new head.
+
+1. Build the generator in a clean idl-src-gen checkout of a commit whose own
+   release checklist has passed: `./genSrc.sh --buildOnly`.
+   `git status --porcelain=v1 --untracked-files=all` there must print nothing
+   after the build and again after step 2. The build's bootstrap rewrites
+   generator sources from the live program-metadata IDL, so an image built after
+   that IDL moved is not the commit's; idl-src-gen's checklist is then owed at a
+   commit holding those changes.
+2. Regenerate the worktree with that image and the report disabled:
+   `./genSrc.sh --config=<dir>/main_net_programs.json --workDirectory=<dir> --report=`
+   from the idl-src-gen checkout. `git status --porcelain=v1 --untracked-files=all --ignored`
+   in the worktree must then print nothing; a diff misses a new generated file,
+   untracked or ignored. Otherwise the generation is redone on `main` as an
+   ordinary reported one and committed, naming the idl-src-gen commit (the
+   scheduled job only monitors and never commits), and the checklist starts
+   again at the release pull request's new head.
+3. In the worktree, certification and fuzzing, as below.
+
+A detached worktree carries no source input outside its tree; user-level
+Gradle properties still reach the runs, so check that `savaBuildIdentity`
+reports no local override, that no `glamMappingsDir` is set and that no `org.gradle.dependency.verification`
 (or `systemProp.org.gradle.dependency.verification`) line sits in
 `~/.gradle/gradle.properties` before certifying: that line decides whether the
 PIT and Jazzer artifacts the campaigns resolve are verified at all, and
