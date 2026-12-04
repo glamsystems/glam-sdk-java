@@ -165,41 +165,6 @@
       ]
     },
     {
-      "name": "GLAM Marinade",
-      "source": "sdk",
-      "module": "sdk",
-      "package": "glam.marinade",
-      "program": "G1NTMNMgmgJAWAD9G3toFVMtNcc21dEyHf3fTXc3t74t",
-      "vcs": {
-        "repo": "glamsystems/glam-sdk-ts-legacy",
-        "path": "idl/ext_marinade.json"
-      },
-      "generateNext": true,
-      "externalTypes": {
-        "EngineField": "systems.glam.sdk.idl.programs.glam.protocol.gen.types.EngineField",
-        "StateAccount": "systems.glam.sdk.idl.programs.glam.protocol.gen.types.StateAccount"
-      },
-      "typeRefs": [
-        {
-          "refProgram": "GLAMpaME8wdTEzxtiYEAa5yD8fZbxZiz2hNtV58RZiEz",
-          "srcMismatch": "WARN_KEEP_LOCAL",
-          "matchOnTypeName": true,
-          "excludeTypes": [
-            "EngineField",
-            "StateAccount"
-          ],
-          "explicitRules": []
-        },
-        {
-          "refProgram": "gConFzxKL9USmwTdJoeQJvfKmqhJ2CyUaXTyQ8v9TGX",
-          "srcMismatch": "WARN_KEEP_LOCAL",
-          "matchOnTypeName": true,
-          "excludeTypes": [],
-          "explicitRules": []
-        }
-      ]
-    },
-    {
       "name": "GLAM Mint",
       "source": "sdk",
       "module": "sdk",

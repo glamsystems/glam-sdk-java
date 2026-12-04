@@ -8,7 +8,7 @@ its members and changes only when that membership does, while the volatile count
 versions stay on the console summaries and the movement log. Ordered by program and channel,
 and carrying no timestamp.
 
-== Next gap (8) ==
+== Next gap (7) ==
 
 GLAM Config: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/glam_config.json differs from the deployed idl.json
   instructions added (2): deprecate_asset_meta, update_fee_authority
@@ -17,10 +17,6 @@ GLAM Config: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/glam_
   errors added (2): AssetMetaNotFound, InvalidFeeAuthority
   errors removed (1): AssetMetaAlreadyExists
   errors changed (2): InvalidGlobalConfig, InvalidParameters
-
-GLAM Marinade: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_marinade.json differs from the deployed idl.json
-  accounts removed (1): StateAccount
-  types changed (2): AccountType, EngineFieldName
 
 GLAM Mint: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/glam_mint.json differs from the deployed idl.json
   instructions added (2): fulfill_with_ref_nav, subscribe_with_ref_nav

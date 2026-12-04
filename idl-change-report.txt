@@ -7,56 +7,6 @@ nobody took. The standing disagreements live beside this file, at its name with 
 before the extension. Ordered by program and channel, and carrying no timestamp, so
 consecutive runs are worth diffing against each other.
 
-== Movement (12) ==
+== Movement (0) ==
 
-GLAM Mint: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/glam_mint.json moved since the last generation, c85fe747d1d778608653e7a396be2169dce6d6efb27fb2cb5f5842ea24562034 -> b0ac985e628a3857d8092b3819b264fa05b6f86f33ec4d6a79f003afe698145f: instructions -5, accounts -1, types -6
-  instructions removed (5): price_jupiter_borrow_positions, price_jupiter_earn_positions, price_marginfi_accounts, price_orca_whirlpool_positions, price_registered_positions
-  accounts removed (1): ObservationState
-  types removed (6): Denomination, DenominationSpec, Observation, ObservationState, PositionObservation, StoredI128
-
-GLAM Staging Bridge: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_bridge-staging.json moved since the last generation, ea8dfcf463b295609fdb8f57331df0484febd50c549aa5da98b1c2e8c9dfb9cb -> 7ff9550264a450ad019c61dbabc76b7507a9fd4e4f5d90e49fecea24803f37a5: accounts -1
-  accounts removed (1): StateAccount
-
-GLAM Staging Jupiter: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_jupiter-staging.json moved since the last generation, 87505bf5f0d43637d9cc18b72fbc630d3003fb4e6b0e4954b5bec413f4a17dac -> b988f8a04893bfc8571c8031d313463d7c193bea1c3eeb0f7fb39492d5f125ca: instructions +2, accounts -1
-  instructions added (2): price_jupiter_borrow_positions, price_jupiter_earn_positions
-  accounts removed (1): StateAccount
-
-GLAM Staging Loopscale: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_loopscale-staging.json moved since the last generation, b85d0fd532e041c5d8b2fb777de33f71f40b5138a83cfdf4578ac5c1ce322488 -> 5fb3db5082cda6f439dd69f98d02963ff4052d883bffaebe02cd27f946aa4d7e: instructions +3, accounts -1
-  instructions added (3): price_loopscale_loans, price_loopscale_strategies, price_loopscale_vault_positions
-  accounts removed (1): StateAccount
-
-GLAM Staging MarginFi: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_marginfi-staging.json moved since the last generation, 7a7e7d443a49537604783595e3c968f5a61a8219467aeea7bf6cb3d6a470732f -> 4634c4a405ea0bada1e58eda87eb33517ede90f2bb94abe2e4f4fe29961c14c0: instructions +1, accounts -1
-  instructions added (1): price_marginfi_accounts
-  accounts removed (1): StateAccount
-
-GLAM Staging Mint: the metadata IDL at 4UoFHn9Z68o8nxXNiMQuj8NFtkowq1ZtNM8vBSH3uWr9 moved since the last generation, 018367861b8189d6b23f2956ea0f949d60ddbd44206672775e51b7a748df8a24 -> 61042a85ef19739f288abe29bb2d81ff6cdeceb1d756315bab66d0967fedba89: instructions -11, types -6
-  instructions removed (11): price_bridge_managed_transfers, price_jupiter_borrow_positions, price_jupiter_earn_positions, price_loopscale_loans, price_loopscale_strategies, price_loopscale_vault_positions, price_marginfi_accounts, price_neutral_bundle_depositors, price_orca_whirlpool_positions, price_phoenix_traders, price_registered_positions
-  types removed (6): Denomination, DenominationSpec, Observation, ObservationState, PositionObservation, StoredI128
-
-GLAM Staging Mint: the program was redeployed at slot 471121682, up from 457063078; the stored program image changed: 2029536 payload bytes, was 2029536 — review required
-
-GLAM Staging Mint: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/glam_mint-staging.json moved since the last generation, 20e980b296645cc7d9de44c6afc5c9fc483309b2a945c6d1557d12dc3f9303d8 -> 78224fb2448d1e70034fae8ad6568e105cfee3bad7bfafa550b064e9201db867: instructions -11, accounts -1, types -6
-  instructions removed (11): price_bridge_managed_transfers, price_jupiter_borrow_positions, price_jupiter_earn_positions, price_loopscale_loans, price_loopscale_strategies, price_loopscale_vault_positions, price_marginfi_accounts, price_neutral_bundle_depositors, price_orca_whirlpool_positions, price_phoenix_traders, price_registered_positions
-  accounts removed (1): ObservationState
-  types removed (6): Denomination, DenominationSpec, Observation, ObservationState, PositionObservation, StoredI128
-
-GLAM Staging Neutral Trade: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_neutral-staging.json moved since the last generation, 3097864c69336fd643bf8f3971d117369de3261ce9c71225d17176f1a6a4554f -> a2fa08a5d0282844584ca12b22eaa13041efd6340d1e85203cbe155b607d782d: instructions +1, accounts -1
-  instructions added (1): price_neutral_bundle_depositors
-  accounts removed (1): StateAccount
-
-GLAM Staging Orca: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_orca-staging.json moved since the last generation, df322b3ca80e40a6120074019abe4bcebd29da66d0802535a72cfa56eaa1c504 -> 33699b1f0309fac2cb4405d83185603344127c561fe69d26d962df79982d1fef: instructions +1, accounts -1
-  instructions added (1): price_orca_whirlpool_positions
-  accounts removed (1): StateAccount
-
-GLAM Staging Phoenix: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_phoenix-staging.json moved since the last generation, c9a3dbe28754e8cfc9ee1e2b807cbe751df2055a7a69a312bb043b10332863ad -> 0ce27a8950c4a40472c4619781249c010ed99a551429e028447354bdf2e4fe55: instructions +11 ~1, accounts -1, types +12 -1 ~2, errors +5
-  instructions added (11): cancel_all_plus_conditional, cancel_conditional_order, deposit_native_sol, place_attached_conditional_order, place_limit_order_with_conditionals, place_multi_limit_order_v2, place_position_conditional_order, price_phoenix_traders, transfer_native_sol, transfer_native_sol_from_child_to_parent, withdraw_native_sol
-  instructions changed (1): transfer_collateral_child_to_parent
-  accounts removed (1): StateAccount
-  types added (12): CancelConditionalOrderInstruction, CondensedOrderFlags, CondensedOrderV2, Direction, MultipleOrderPacketV2, PlaceAttachedConditionalOrderInstruction, PlaceLimitOrderWithConditionalsInstruction, PlacePositionConditionalOrderInstruction, StopLossOrderKind, TransferNativeSolInstruction, TriggerOrderParams, WithdrawNativeSolAction
-  types removed (1): TransferCollateralChildToParentInstruction
-  types changed (2): every one type changed
-  errors added (5): ConditionalExecutionPriceRequired, ConditionalOrdersDisabled, NativeSolDepositNotAccounted, NativeSolNotConserved, TraderPreferenceBitsNotAdmitted
-
-GLAM Staging Registered Positions: the vcs IDL at github:glamsystems/glam-sdk-ts-legacy@main/idl/ext_rpi-staging.json moved since the last generation, 5eacad972139cfa1f962159ea3248e2966cefff66d089e1b2995a77d5780d9c8 -> 1ec30cc9a72632358f3e3800c71404cd4072176faf3e4963f783d05f5a74141b: instructions +1, accounts -1
-  instructions added (1): price_registered_positions
-  accounts removed (1): StateAccount
+Nothing moved since the last generation.
