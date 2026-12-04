@@ -297,8 +297,9 @@ semantics for the installed plugin version.
 every project in one invocation) and the `fuzzAll` campaign are owned by the
 **local release checklist**, not CI, so certify and fuzz locally before
 deciding to release. So is idl-src-gen's release checklist, passed at the
-commit the last scheduled generation checked out (its run log names it): that
-commit generated this repository's sources. This repository's certification
+idl-src-gen commit the last committed regeneration ran (its commit names it):
+that commit generated this repository's sources, and the scheduled job only
+monitors and never commits. This repository's certification
 and fuzzing run from a clean
 `git worktree add --detach <path> <commit>` of the commit being released, so
 no source input outside that tree reaches them; user-level Gradle properties
