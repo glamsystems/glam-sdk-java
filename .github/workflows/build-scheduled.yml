@@ -5,7 +5,8 @@ permissions:
 
 on:
   schedule:
-    - cron: '0 */12 * * *'
+    - cron: '0 16 * * *'
+      timezone: 'America/Chicago'
   # The documented response to a warning is to pause this workflow, regenerate, review and push.
   # Without a manual trigger the confirming run is up to one cron interval away, and the channel stays
   # quiet in the meantime — which is this job's way of saying it did not run. Being able to ask
