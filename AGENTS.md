@@ -297,8 +297,9 @@ semantics for the installed plugin version.
 every project in one invocation) and the `fuzzAll` campaign are owned by the
 **local release checklist**, not CI, so certify and fuzz locally before
 deciding to release. The release pull request waits for idl-src-gen's
-`consumer/release-check.sh`: run it from an idl-src-gen checkout, at a generator
-commit whose own release checklist has passed, with `prepare
+`consumer/release-check.sh`: run it from an idl-src-gen checkout, with a
+`certify-generator` run of the generator commit (idl-src-gen's own checklist,
+which one run serves for every consumer), as `prepare --generator-run=<that run>
 --pr=<release pull request>`, `certify` with an explicit fuzz budget, `confirm`
 immediately before merging and `released` once the tag exists. Its header gives
 the usage, and each refusal says what to do next. It certifies in a fresh
