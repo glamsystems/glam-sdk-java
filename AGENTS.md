@@ -296,40 +296,17 @@ semantics for the installed plugin version.
 **Ownership.** The pre-release `hardeningCertify` (or `:hardeningCertifyAll`,
 every project in one invocation) and the `fuzzAll` campaign are owned by the
 **local release checklist**, not CI, so certify and fuzz locally before
-deciding to release. What ships is the commit GitHub creates when it
-squash-merges the release pull request, which does not exist while the checklist
-runs. So the checklist runs in a detached worktree of the pull request's head
-(`git worktree add --detach <dir> <head>`), kept until the merge, and only while
-that head's parent is `origin/main`'s tip: the squash commit then has the head's
-tree, the tree a certification receipt records (`gitTree`). Immediately before
-merging, confirm that the head is unchanged and its parent is still
-`origin/main`'s tip; otherwise run the checklist again at the new head.
-
-1. Build the generator in a clean idl-src-gen checkout of a commit whose own
-   release checklist has passed: `./genSrc.sh --buildOnly`.
-   `git status --porcelain=v1 --untracked-files=all` there must print nothing
-   after the build and again after step 2. The build's bootstrap rewrites
-   generator sources from the live program-metadata IDL, so an image built after
-   that IDL moved is not the commit's; idl-src-gen's checklist is then owed at a
-   commit holding those changes.
-2. Regenerate the worktree with that image and the report disabled:
-   `./genSrc.sh --config=<dir>/main_net_programs.json --workDirectory=<dir> --report=`
-   from the idl-src-gen checkout. `git status --porcelain=v1 --untracked-files=all --ignored`
-   in the worktree must then print nothing; a diff misses a new generated file,
-   untracked or ignored. Otherwise the generation is redone on `main` as an
-   ordinary reported one and committed, naming the idl-src-gen commit (the
-   scheduled job only monitors and never commits), and the checklist starts
-   again at the release pull request's new head.
-3. In the worktree, certification and fuzzing, as below.
-
-A detached worktree carries no source input outside its tree; user-level
-Gradle properties still reach the runs, so check that `savaBuildIdentity`
-reports no local override, that no `glamMappingsDir` is set and that no `org.gradle.dependency.verification`
-(or `systemProp.org.gradle.dependency.verification`) line sits in
-`~/.gradle/gradle.properties` before certifying: that line decides whether the
-PIT and Jazzer artifacts the campaigns resolve are verified at all, and
-`verificationPolicy` cannot see it. `verificationKeyStatus` runs beside
-`hardeningCertify` from the same worktree: it asks the key servers about every
+deciding to release. The release pull request waits for idl-src-gen's
+`consumer/release-check.sh`: run it from an idl-src-gen checkout, at a generator
+commit whose own release checklist has passed, with `prepare
+--pr=<release pull request>`, `certify` with an explicit fuzz budget, `confirm`
+immediately before merging and `released` once the tag exists. Its header gives
+the usage, and each refusal says what to do next. It certifies in a fresh
+worktree of the pull request's head and refuses user-level Gradle settings that
+could disable dependency verification or point at a local sava-build; check
+yourself that no `glamMappingsDir` is set. Keep the run directory after the
+merge: its receipts are the release's evidence. `verificationKeyStatus`, which
+the check runs beside certification, asks the key servers about every
 key the committed verification policy trusts, so it needs the network and is
 no CI step; a revoked key still trusted without a version, or a key a server
 left undecided, fails it, and its receipt is
