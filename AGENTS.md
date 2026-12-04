@@ -296,11 +296,11 @@ semantics for the installed plugin version.
 **Ownership.** The pre-release `hardeningCertify` (or `:hardeningCertifyAll`,
 every project in one invocation) and the `fuzzAll` campaign are owned by the
 **local release checklist**, not CI, so certify and fuzz locally before
-deciding to release. So is idl-src-gen's release checklist, passed at the
-idl-src-gen commit the last committed regeneration ran (its commit names it):
-that commit generated this repository's sources, and the scheduled job only
-monitors and never commits. This repository's certification
-and fuzzing run from a clean
+deciding to release. Before them, idl-src-gen's release checklist passes at an
+idl-src-gen commit and this repository regenerates with it: an empty diff shows
+the committed sources are that commit's output, and otherwise the regeneration
+is committed, naming the commit (the scheduled job only monitors and never
+commits). This repository's certification and fuzzing run from a clean
 `git worktree add --detach <path> <commit>` of the commit being released, so
 no source input outside that tree reaches them; user-level Gradle properties
 still do, so check that `savaBuildIdentity` reports no local override, that
