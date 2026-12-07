@@ -71,16 +71,6 @@ hardening {
   }
 }
 
-dependencyAnalysis {
-  issues {
-    // the scratch suite is git-ignored local code: analysing it would make check compile it
-    ignoreSourceSet("scratch")
-    onAny {
-      severity("ignore")
-    }
-  }
-}
-
 dependencies {
   project(":sdk")
 

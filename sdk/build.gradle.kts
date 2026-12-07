@@ -150,16 +150,6 @@ tasks.named<Test>("test") {
       .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
-dependencyAnalysis {
-  issues {
-    // the scratch suite is git-ignored local code: analysing it would make check compile it
-    ignoreSourceSet("scratch")
-    onAny {
-      severity("ignore")
-    }
-  }
-}
-
 dependencies {
 //  project(":idl-clients:idl-clients-bundle")
 //  project(":idl-clients:idl-clients-spl")

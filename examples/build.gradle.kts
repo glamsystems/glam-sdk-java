@@ -10,11 +10,3 @@ testModuleInfo {
 tasks.test {
   failOnNoDiscoveredTests = false
 }
-
-dependencyAnalysis {
-  issues {
-    onAny {
-      severity("ignore")
-    }
-  }
-}
