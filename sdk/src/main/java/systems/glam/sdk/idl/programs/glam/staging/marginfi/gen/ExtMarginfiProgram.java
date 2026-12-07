@@ -14,8 +14,6 @@ import systems.glam.sdk.idl.programs.glam.staging.marginfi.gen.types.MarginfiPol
 import java.util.List;
 import java.util.OptionalInt;
 
-import static java.util.Objects.requireNonNullElse;
-
 import static software.sava.core.accounts.meta.AccountMeta.createRead;
 import static software.sava.core.accounts.meta.AccountMeta.createWritableSigner;
 import static software.sava.core.accounts.meta.AccountMeta.createWrite;
@@ -88,8 +86,8 @@ public final class ExtMarginfiProgram {
       createWrite(reserveLiquiditySupplyKey),
       createWrite(reserveCollateralMintKey),
       createWrite(reserveDestinationDepositCollateralKey),
-      createWrite(requireNonNullElse(obligationFarmUserStateKey, invokedExtMarginfiProgramMeta.publicKey())),
-      createWrite(requireNonNullElse(reserveFarmStateKey, invokedExtMarginfiProgramMeta.publicKey())),
+      obligationFarmUserStateKey == null ? createRead(invokedExtMarginfiProgramMeta.publicKey()) : createWrite(obligationFarmUserStateKey),
+      reserveFarmStateKey == null ? createRead(invokedExtMarginfiProgramMeta.publicKey()) : createWrite(reserveFarmStateKey),
       createRead(kaminoProgramKey),
       createRead(farmsProgramKey),
       createRead(collateralTokenProgramKey),
@@ -283,8 +281,8 @@ public final class ExtMarginfiProgram {
       createWrite(reserveLiquiditySupplyKey),
       createWrite(reserveCollateralMintKey),
       createWrite(reserveSourceCollateralKey),
-      createWrite(requireNonNullElse(obligationFarmUserStateKey, invokedExtMarginfiProgramMeta.publicKey())),
-      createWrite(requireNonNullElse(reserveFarmStateKey, invokedExtMarginfiProgramMeta.publicKey())),
+      obligationFarmUserStateKey == null ? createRead(invokedExtMarginfiProgramMeta.publicKey()) : createWrite(obligationFarmUserStateKey),
+      reserveFarmStateKey == null ? createRead(invokedExtMarginfiProgramMeta.publicKey()) : createWrite(reserveFarmStateKey),
       createRead(kaminoProgramKey),
       createRead(farmsProgramKey),
       createRead(collateralTokenProgramKey),

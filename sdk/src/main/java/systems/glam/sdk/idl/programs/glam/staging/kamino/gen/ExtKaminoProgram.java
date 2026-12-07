@@ -541,11 +541,11 @@ public final class ExtKaminoProgram {
       createWrite(reserveSourceLiquidityKey),
       createWrite(borrowReserveLiquidityFeeReceiverKey),
       createWrite(userDestinationLiquidityKey),
-      createWrite(requireNonNullElse(referrerTokenStateKey, invokedExtKaminoProgramMeta.publicKey())),
+      referrerTokenStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(referrerTokenStateKey),
       createRead(tokenProgramKey),
       createRead(instructionSysvarAccountKey),
-      createWrite(requireNonNullElse(obligationFarmUserStateKey, invokedExtKaminoProgramMeta.publicKey())),
-      createWrite(requireNonNullElse(reserveFarmStateKey, invokedExtKaminoProgramMeta.publicKey())),
+      obligationFarmUserStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(obligationFarmUserStateKey),
+      reserveFarmStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(reserveFarmStateKey),
       createRead(farmsProgramKey)
     );
   }
@@ -694,8 +694,8 @@ public final class ExtKaminoProgram {
       createRead(collateralTokenProgramKey),
       createRead(liquidityTokenProgramKey),
       createRead(instructionSysvarAccountKey),
-      createWrite(requireNonNullElse(obligationFarmUserStateKey, invokedExtKaminoProgramMeta.publicKey())),
-      createWrite(requireNonNullElse(reserveFarmStateKey, invokedExtKaminoProgramMeta.publicKey())),
+      obligationFarmUserStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(obligationFarmUserStateKey),
+      reserveFarmStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(reserveFarmStateKey),
       createRead(farmsProgramKey)
     );
   }
@@ -1192,10 +1192,10 @@ public final class ExtKaminoProgram {
       createRead(repayLiquidityTokenProgramKey),
       createRead(withdrawLiquidityTokenProgramKey),
       createRead(instructionSysvarAccountKey),
-      createWrite(requireNonNullElse(collateralObligationFarmUserStateKey, invokedExtKaminoProgramMeta.publicKey())),
-      createWrite(requireNonNullElse(collateralReserveFarmStateKey, invokedExtKaminoProgramMeta.publicKey())),
-      createWrite(requireNonNullElse(debtObligationFarmUserStateKey, invokedExtKaminoProgramMeta.publicKey())),
-      createWrite(requireNonNullElse(debtReserveFarmStateKey, invokedExtKaminoProgramMeta.publicKey())),
+      collateralObligationFarmUserStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(collateralObligationFarmUserStateKey),
+      collateralReserveFarmStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(collateralReserveFarmStateKey),
+      debtObligationFarmUserStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(debtObligationFarmUserStateKey),
+      debtReserveFarmStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(debtReserveFarmStateKey),
       createRead(farmsProgramKey)
     );
   }
@@ -1388,8 +1388,8 @@ public final class ExtKaminoProgram {
       createWrite(userSourceLiquidityKey),
       createRead(tokenProgramKey),
       createRead(instructionSysvarAccountKey),
-      createWrite(requireNonNullElse(obligationFarmUserStateKey, invokedExtKaminoProgramMeta.publicKey())),
-      createWrite(requireNonNullElse(reserveFarmStateKey, invokedExtKaminoProgramMeta.publicKey())),
+      obligationFarmUserStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(obligationFarmUserStateKey),
+      reserveFarmStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(reserveFarmStateKey),
       createRead(lendingMarketAuthorityKey),
       createRead(farmsProgramKey)
     );
@@ -1631,8 +1631,8 @@ public final class ExtKaminoProgram {
       createRead(collateralTokenProgramKey),
       createRead(liquidityTokenProgramKey),
       createRead(instructionSysvarAccountKey),
-      createWrite(requireNonNullElse(obligationFarmUserStateKey, invokedExtKaminoProgramMeta.publicKey())),
-      createWrite(requireNonNullElse(reserveFarmStateKey, invokedExtKaminoProgramMeta.publicKey())),
+      obligationFarmUserStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(obligationFarmUserStateKey),
+      reserveFarmStateKey == null ? createRead(invokedExtKaminoProgramMeta.publicKey()) : createWrite(reserveFarmStateKey),
       createRead(farmsProgramKey)
     );
   }
