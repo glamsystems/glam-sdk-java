@@ -672,6 +672,13 @@ final class GlobalConfigCacheTests {
     assertEquals(0, cache.lock.getReadLockCount());
   }
 
+  /// For a test whose other thread takes the write lock as soon as this one releases it, where
+  /// [#assertUnlocked] would race that thread. A write lock this thread kept is one the other
+  /// can never take, and every bounded join on it then runs out in turn.
+  private static void assertReleasedByThisThread(final GlobalConfigCacheImpl cache) {
+    assertFalse(cache.lock.isWriteLockedByCurrentThread(), "accept must release the write lock");
+  }
+
   @Test
   void queryHelpers(@TempDir final Path tempDir) {
     final var cache = createCache(tempDir);
@@ -1745,6 +1752,7 @@ final class GlobalConfigCacheTests {
 
       // the invalid replacement empties the cache; the loop must notice and exit
       cache.accept(accountInfo(cache.globalConfigUpdate().slot() + 1, GlamAccounts.MAIN_NET.configProgram(), invalid));
+      assertReleasedByThisThread(cache);
 
       Workers.joinWithin(runner, "the run loop must stop once the cache is invalidated");
       assertNull(cache.globalConfig());
@@ -1859,6 +1867,7 @@ final class GlobalConfigCacheTests {
 
       final long newSlot = current.slot() + 3;
       cache.accept(accountInfo(newSlot, GlamAccounts.MAIN_NET.configProgram(), withBaseFeeBumped(1)));
+      assertReleasedByThisThread(cache);
       Workers.joinWithin(waiter, "the accepted replacement must wake the waiter");
       assertNotNull(seen.get());
       assertEquals(newSlot, seen.get().slot());
