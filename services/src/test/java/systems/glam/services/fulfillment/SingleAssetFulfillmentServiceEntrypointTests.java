@@ -393,10 +393,11 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
     });
     final var monitorInterrupted = new CountDownLatch(1);
     final var txMonitorService = txMonitorService(() -> awaitInterrupt(monitorInterrupted));
-    // the worker ends once the epoch loop is running, so that the interrupt reaches a live loop
+    // the worker ends once the epoch loop is running, so that the interrupt reaches a live loop;
+    // it takes no deadline of its own, which would end it though that loop never started
     final var fulfillmentService = fulfillmentService(() -> {
       try {
-        epochServiceRunning.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS);
+        epochServiceRunning.await();
       } catch (final InterruptedException e) {
         Thread.currentThread().interrupt();
       }
@@ -411,6 +412,8 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
     try (final var log = LogCapture.attach(LOGGER_NAME)) {
       runner.start();
       try {
+        assertTrue(epochServiceRunning.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
+            "the epoch service was never executed");
         // nothing interrupts the runner before this join, and nothing ends the epoch loop
         Workers.joinWithin(runner, "run() must return once the fulfillment service has ended, without awaiting a loop that swallowed its interrupt");
         assertNull(escaped.get(), "run() must return, not throw, once the fulfillment service has ended");
@@ -427,7 +430,10 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
         release.countDown();
         runner.interrupt();
         runner.join(Workers.FIXTURE_DEADLINE_MILLIS);
-        epochServiceEnded.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS);
+        // a loop that never started has no end to wait for
+        if (epochServiceRunning.getCount() == 0L) {
+          epochServiceEnded.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS);
+        }
       }
     }
   }
