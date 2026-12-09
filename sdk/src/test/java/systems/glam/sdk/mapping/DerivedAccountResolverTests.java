@@ -80,6 +80,13 @@ final class DerivedAccountResolverTests {
     final var session = bridgeSession();
     assertFalse(serves(List.of(session)), "an argument seed needs the instruction data");
     assertFalse(serves(List.of(cctp, session)));
+    final var argument = new Arg("args.transfer_id");
+    final var argumentFirst = new Role("bridge_session", List.of(), false,
+        new Derivation(EXT_BRIDGE, List.of(argument, new Const(BRIDGE_ROUTES), new Account(STATE_KEY))));
+    final var argumentBetween = new Role("bridge_session", List.of(), false,
+        new Derivation(EXT_BRIDGE, List.of(new Const(BRIDGE_ROUTES), argument, new Account(STATE_KEY))));
+    assertFalse(serves(List.of(argumentFirst)), "an argument seed counts wherever it sits");
+    assertFalse(serves(List.of(argumentBetween)));
     assertTrue(derivable(cctp.derivation()));
     assertFalse(derivable(null));
     assertFalse(derivable(session.derivation()));
