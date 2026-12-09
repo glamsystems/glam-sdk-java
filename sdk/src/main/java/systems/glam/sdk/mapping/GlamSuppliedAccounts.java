@@ -63,6 +63,11 @@ public final class GlamSuppliedAccounts implements Function<SuppliedAccountsRequ
   @Override
   public List<PublicKey> apply(final SuppliedAccountsRequest request) {
     final var roles = request.roles();
+    if (statesADerivation(roles)) {
+      // the document states a derivation for an account the handler's IDL derives, and the handler takes
+      // no other address there: the label names no resolver
+      return DerivedAccountResolver.serves(roles) ? DerivedAccountResolver.resolve(roles) : null;
+    }
     if (OrcaOracleResolver.serves(roles)) {
       final var resolved = orca.resolve(roles);
       for (final var reserve : resolved.kaminoReserves()) {
@@ -73,10 +78,16 @@ public final class GlamSuppliedAccounts implements Function<SuppliedAccountsRequ
     if (LoopscaleStrategyMarketResolver.serves(roles)) {
       return loopscale.resolve(request);
     }
-    if (DerivedAccountResolver.serves(roles)) {
-      return DerivedAccountResolver.resolve(roles);
-    }
     return null;
+  }
+
+  private static boolean statesADerivation(final List<SuppliedAccountsRequest.Role> roles) {
+    for (final var role : roles) {
+      if (role.derivation() != null) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// The Kamino reserves chosen as oracles since construction or the last [#reset()], in the order first

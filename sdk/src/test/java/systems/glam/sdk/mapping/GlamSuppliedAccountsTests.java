@@ -37,21 +37,28 @@ final class GlamSuppliedAccountsTests {
   private static final List<Role> MARKET_ROLE = List.of(new Role(LoopscaleStrategyMarketResolver.LOOPSCALE_STRATEGY_MARKET, List.of(STRATEGY_KEY), false));
 
   private static SuppliedAccountsRequest orcaRequest(final PublicKey mintA, final PublicKey mintB) {
+    return orcaRequest(
+        new Role(OrcaOracleResolver.ASSET_ORACLE, List.of(mintA), false),
+        new Role(OrcaOracleResolver.ASSET_ORACLE, List.of(mintB), false),
+        new Role(OrcaOracleResolver.SOL_USD_ORACLE, List.of(), true)
+    );
+  }
+
+  private static SuppliedAccountsRequest orcaRequest(final Role... roles) {
     return new SuppliedAccountsRequest(
         ORCA_PROXY, WHIRLPOOL, "increase_liquidity_v2", "increase_liquidity_v2",
-        List.of(
-            new Role(OrcaOracleResolver.ASSET_ORACLE, List.of(mintA), false),
-            new Role(OrcaOracleResolver.ASSET_ORACLE, List.of(mintB), false),
-            new Role(OrcaOracleResolver.SOL_USD_ORACLE, List.of(), true)
-        ),
-        updateStrategy(STRATEGY_KEY, null)
+        List.of(roles), updateStrategy(STRATEGY_KEY, null)
     );
   }
 
   private static SuppliedAccountsRequest updateRequest(final PublicKey market) {
+    return updateRequest(MARKET_ROLE, market);
+  }
+
+  private static SuppliedAccountsRequest updateRequest(final List<Role> roles, final PublicKey market) {
     return new SuppliedAccountsRequest(
         GlamAccounts.MAIN_NET_STAGING.loopscaleIntegrationProgram(), LOOPSCALE, "update_strategy", "update_strategy",
-        MARKET_ROLE, updateStrategy(STRATEGY_KEY, params(market))
+        roles, updateStrategy(STRATEGY_KEY, params(market))
     );
   }
 
@@ -106,6 +113,46 @@ final class GlamSuppliedAccountsTests {
     final var noLookup = GlamSuppliedAccounts.create(globalConfig());
     assertEquals(List.of(key(8)), noLookup.apply(updateRequest(key(8))));
     assertNull(noLookup.apply(updateRequest(null)));
+  }
+
+  /// A role that states a derivation takes the address its seeds find, or none: the resolver its label
+  /// names does not answer for it. The oracle is the staging bridge's generated PDA helper.
+  @Test
+  void aStatedDerivationDecidesWhateverTheLabel() {
+    final var supplier = GlamSuppliedAccounts.create(globalConfig(), LoopscaleStrategyMarketResolver.strategyMarkets(Map.of(STRATEGY_KEY, strategy())));
+    final var extBridge = GlamAccounts.MAIN_NET_STAGING.bridgeIntegrationProgram();
+    final var routes = new SuppliedAccountsRequest.Derivation(extBridge, List.of(
+        new SuppliedAccountsRequest.Const("bridge-routes".getBytes(US_ASCII)),
+        new SuppliedAccountsRequest.Account(STATE_KEY),
+        new SuppliedAccountsRequest.Const(new byte[]{1, 0})
+    ));
+    final var derived = List.of(ExtBridgePDAs.bridgeRoutes1PDA(extBridge, STATE_KEY).publicKey());
+    final var derivedOracle = new Role(OrcaOracleResolver.ASSET_ORACLE, List.of(), false, routes);
+    assertEquals(derived, supplier.apply(orcaRequest(derivedOracle)));
+    final var derivedMarket = new Role(LoopscaleStrategyMarketResolver.LOOPSCALE_STRATEGY_MARKET, List.of(), false, routes);
+    assertEquals(derived, supplier.apply(updateRequest(List.of(derivedMarket), null)), "not the market the strategy stores");
+    // several seats, each by its own derivation, in the roles' order
+    final var layerZeroRoutes = new Role(OrcaOracleResolver.SOL_USD_ORACLE, List.of(), false, new SuppliedAccountsRequest.Derivation(extBridge, List.of(
+        new SuppliedAccountsRequest.Const("bridge-routes".getBytes(US_ASCII)),
+        new SuppliedAccountsRequest.Account(STATE_KEY),
+        new SuppliedAccountsRequest.Const(new byte[]{4, 0})
+    )));
+    assertEquals(
+        List.of(ExtBridgePDAs.bridgeRoutes2PDA(extBridge, STATE_KEY).publicKey(), derived.getFirst()),
+        supplier.apply(orcaRequest(layerZeroRoutes, derivedOracle)));
+
+    // a derivation this supplier cannot complete is not answered by label either
+    final var session = new SuppliedAccountsRequest.Derivation(extBridge, List.of(
+        new SuppliedAccountsRequest.Const("bridge-session".getBytes(US_ASCII)),
+        new SuppliedAccountsRequest.Arg("args.transfer_id")
+    ));
+    assertNull(supplier.apply(orcaRequest(new Role(OrcaOracleResolver.ASSET_ORACLE, List.of(), false, session))));
+    assertNull(supplier.apply(updateRequest(
+        List.of(new Role(LoopscaleStrategyMarketResolver.LOOPSCALE_STRATEGY_MARKET, List.of(), false, session)), null)));
+    // nor is a derived seat beside a listed role of the resolver its label names, in either order
+    final var listedOracle = new Role(OrcaOracleResolver.ASSET_ORACLE, List.of(USDC), false);
+    assertNull(supplier.apply(orcaRequest(derivedOracle, listedOracle)));
+    assertNull(supplier.apply(orcaRequest(listedOracle, derivedOracle)));
   }
 
   /// The Kamino reserves chosen as oracles are carried to the transaction builder with the mint each
