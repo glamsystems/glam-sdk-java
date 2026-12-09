@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -30,7 +31,13 @@ import static org.junit.jupiter.api.Assertions.*;
 /// interrupts the thread once the last expected batch lands, so the loop exits
 /// through its InterruptedException path instead of awaiting new work.
 ///
-/// The few tests that need the runner parked run it on a thread of its own instead.
+/// A mutant that drops that batch, or steps over the interrupt, would leave such a run
+/// with no end but the mutation watchdog. So each of these tests runs under
+/// `boundedHeartbeat`, which ends a runner left idling so that the test fails on its
+/// counts, and the fake fails a runner that spins through it (`FakeJdbc.CALL_BUDGET`).
+///
+/// The tests that need the runner parked, or that send it through the fill/wait block
+/// with work pending (`runToExit`), run it on a thread of its own instead.
 /// Every wait there is bounded by the fixture deadline, so a mutant fails an assertion
 /// well inside the mutation watchdog's budget, and every thread they start is ended by
 /// `stop` in a finally.
@@ -73,6 +80,13 @@ final class BatchSqlExecutorTests {
   /// connection, so a retry can be made to fail before it reaches a statement.
   private static final class FakeJdbc {
 
+    /// More connections or executions than any test drives.
+    static final int CALL_BUDGET = 16;
+
+    /// The budget holds on the thread that built the fake only: there it is the one thing
+    /// that can end a runner spinning without a blocking call, whereas a runner on a
+    /// thread of its own is ended by its test's bounded waits and `stop`.
+    private final Thread testThread = Thread.currentThread();
     int executions;
     int commits;
     int connections;
@@ -94,6 +108,12 @@ final class BatchSqlExecutorTests {
       }
     }
 
+    private void spend(final int calls, final String what) {
+      if (calls > CALL_BUDGET && Thread.currentThread() == testThread) {
+        throw new AssertionError("the runner is spinning: " + calls + ' ' + what);
+      }
+    }
+
     DataSource dataSource() {
       final var preparedStatement = (PreparedStatement) Proxy.newProxyInstance(
           PreparedStatement.class.getClassLoader(),
@@ -101,7 +121,8 @@ final class BatchSqlExecutorTests {
           (proxy, method, args) -> switch (method.getName()) {
             case "executeBatch" -> {
               ensureOpen();
-              onExecution.accept(++executions);
+              spend(++executions, "executions");
+              onExecution.accept(executions);
               if (executions >= interruptOnExecution) {
                 Thread.currentThread().interrupt();
               }
@@ -133,7 +154,8 @@ final class BatchSqlExecutorTests {
           (proxy, method, args) -> switch (method.getName()) {
             case "getConnection" -> {
               ensureOpen();
-              if (++connections == failConnection) {
+              spend(++connections, "connections");
+              if (connections == failConnection) {
                 throw new SQLException("pool exhausted", "08001", 0);
               }
               yield connection;
@@ -181,11 +203,20 @@ final class BatchSqlExecutorTests {
     );
   }
 
+  /// The heartbeat of a calling-thread run that is to tick `expectedTicks` times. It
+  /// interrupts the runner on the tick after. A runner that a mutant left idling ticks
+  /// once per lapsed idle window, so its next wait ends the run after at most one window
+  /// more than `expectedTicks`: keep that well inside the mutation watchdog. A test that
+  /// passes this asserts the count, so no run that took the extra tick passes.
+  private static RecordingHeartbeat boundedHeartbeat(final int expectedTicks) {
+    return new RecordingHeartbeat(expectedTicks + 1);
+  }
+
   @Test
   void aSingleCommittedBatchTicksOnce() {
     final var jdbc = new FakeJdbc();
     final var prepared = new ArrayList<String>();
-    final var heartbeat = new RecordingHeartbeat();
+    final var heartbeat = boundedHeartbeat(1);
     final var executor = createExecutor(jdbc, 3, prepared, Duration.ZERO, heartbeat);
     executor.queue("a");
     executor.queue("b");
@@ -206,7 +237,7 @@ final class BatchSqlExecutorTests {
     final var jdbc = new FakeJdbc();
     jdbc.interruptOnExecution = 3;
     final var prepared = new ArrayList<String>();
-    final var heartbeat = new RecordingHeartbeat();
+    final var heartbeat = boundedHeartbeat(3);
     final var executor = createExecutor(jdbc, 2, prepared, Duration.ZERO, heartbeat);
     for (int i = 0; i < 5; ++i) {
       executor.queue("item" + i);
@@ -228,7 +259,7 @@ final class BatchSqlExecutorTests {
     final int batches = 4;
     jdbc.interruptOnExecution = batches;
     final var prepared = new ArrayList<String>();
-    final var heartbeat = new RecordingHeartbeat();
+    final var heartbeat = boundedHeartbeat(batches);
     final var executor = createExecutor(jdbc, 1, prepared, Duration.ZERO, heartbeat);
     // the producer queues the next item during each execution, before the runner polls
     // again: the queue is never empty while commits keep succeeding, so the runner never
@@ -259,7 +290,7 @@ final class BatchSqlExecutorTests {
     jdbc.failFirst = 1;
     jdbc.interruptOnExecution = 2;
     final var prepared = new ArrayList<String>();
-    final var heartbeat = new RecordingHeartbeat();
+    final var heartbeat = boundedHeartbeat(2);
     final var executor = createExecutor(jdbc, 2, prepared, Duration.ZERO, heartbeat);
     executor.queue("a");
     executor.queue("b");
@@ -284,6 +315,7 @@ final class BatchSqlExecutorTests {
     jdbc.interruptOnExecution = 4;     // execution 4 (the second retry) commits, then the loop exits
     final var prepared = new ArrayList<String>();
     final var delays = new ArrayList<Long>();
+    final var heartbeat = boundedHeartbeat(4);
     final var backoff = (Backoff) Proxy.newProxyInstance(
         Backoff.class.getClassLoader(),
         new Class<?>[]{Backoff.class},
@@ -306,7 +338,7 @@ final class BatchSqlExecutorTests {
         },
         Duration.ZERO,
         backoff,
-        LoopHeartbeat.NONE
+        heartbeat
     );
     jdbc.onExecution = execution -> {
       if (execution == 2) {
@@ -322,6 +354,7 @@ final class BatchSqlExecutorTests {
     assertEquals(List.of("a", "a", "b", "b"), prepared);
     assertEquals(2, jdbc.commits);
     assertEquals(List.of(1L, 1L), delays, "the second failure follows a commit, so it backs off from the first tier again");
+    assertEquals(4, heartbeat.ticks());
   }
 
   @Test
@@ -330,7 +363,7 @@ final class BatchSqlExecutorTests {
     jdbc.failFirst = 1;
     jdbc.interruptOnExecution = 1;
     final var prepared = new ArrayList<String>();
-    final var heartbeat = new RecordingHeartbeat();
+    final var heartbeat = boundedHeartbeat(0);
     final var executor = createExecutor(jdbc, 2, prepared, Duration.ZERO, heartbeat);
     executor.queue("a");
     executor.queue("b");
@@ -397,6 +430,26 @@ final class BatchSqlExecutorTests {
       if (remainingMillis > 0) {
         thread.join(remainingMillis);
       }
+    }
+  }
+
+  /// Runs the loop on a thread of its own and fails unless it ends by itself. For a test
+  /// whose runner enters the fill/wait block with fewer than a batch pending and no
+  /// interrupt raised yet: a mutant can hold it there without a tick or a call on the
+  /// fake, so nothing could end that run on the calling thread.
+  private static void runToExit(final FakeJdbc jdbc,
+                                final BatchSqlExecutorImpl<?> executor,
+                                final String expectation) throws InterruptedException {
+    final var run = new FutureTask<Void>(executor::run, null);
+    final var worker = new Thread(run, "batch-sql-runner");
+    worker.start();
+    try {
+      assertExits(worker, expectation);
+      // a thread that dies of what run() threw has exited too: on the calling thread that
+      // throw failed the test, so the task keeps it and it fails the test here
+      assertDoesNotThrow(() -> run.get(), "run() threw");
+    } finally {
+      stop(jdbc, executor, worker);
     }
   }
 
@@ -484,7 +537,8 @@ final class BatchSqlExecutorTests {
   void executesAFullBatchAndCommits() throws InterruptedException {
     final var jdbc = new FakeJdbc();
     final var prepared = new ArrayList<String>();
-    final var executor = createExecutor(jdbc, 3, prepared);
+    final var heartbeat = boundedHeartbeat(1);
+    final var executor = createExecutor(jdbc, 3, prepared, Duration.ZERO, heartbeat);
     executor.queue("a");
     executor.queue("b");
     executor.queue("c");
@@ -500,9 +554,10 @@ final class BatchSqlExecutorTests {
 
     assertEquals(List.of("a", "b", "c"), prepared);
     // the run loop hands the lock back on the way out
-    assertFalse(((BatchSqlExecutorImpl<String>) executor).lock.isLocked());
+    assertFalse(executor.lock.isLocked());
     assertEquals(1, jdbc.executions);
     assertEquals(1, jdbc.commits);
+    assertEquals(1, heartbeat.ticks());
     // the queue drained fully, so the completion latch is already open
     Thread.interrupted();
     executor.awaitBatchComplete();
@@ -513,7 +568,8 @@ final class BatchSqlExecutorTests {
     final var jdbc = new FakeJdbc();
     jdbc.interruptOnExecution = 3;
     final var prepared = new ArrayList<String>();
-    final var executor = createExecutor(jdbc, 2, prepared);
+    final var heartbeat = boundedHeartbeat(3);
+    final var executor = createExecutor(jdbc, 2, prepared, Duration.ZERO, heartbeat);
     for (int i = 0; i < 5; ++i) {
       executor.queue("item" + i);
     }
@@ -525,10 +581,11 @@ final class BatchSqlExecutorTests {
     }
 
     assertEquals(List.of("item0", "item1", "item2", "item3", "item4"), prepared);
-    assertFalse(((BatchSqlExecutorImpl<String>) executor).lock.isLocked());
+    assertFalse(executor.lock.isLocked());
     // two full batches plus the odd remainder
     assertEquals(3, jdbc.executions);
     assertEquals(3, jdbc.commits);
+    assertEquals(3, heartbeat.ticks());
   }
 
   @Test
@@ -537,7 +594,8 @@ final class BatchSqlExecutorTests {
     jdbc.failFirst = 1;
     jdbc.interruptOnExecution = 1;
     final var prepared = new ArrayList<String>();
-    final var executor = createExecutor(jdbc, 2, prepared);
+    final var heartbeat = boundedHeartbeat(0);
+    final var executor = createExecutor(jdbc, 2, prepared, Duration.ZERO, heartbeat);
     executor.queue("a");
     executor.queue("b");
 
@@ -548,6 +606,7 @@ final class BatchSqlExecutorTests {
     assertEquals(List.of("a", "b"), prepared);
     assertEquals(1, jdbc.executions);
     assertEquals(0, jdbc.commits);
+    assertEquals(0, heartbeat.ticks());
   }
 
   @Test
@@ -559,13 +618,7 @@ final class BatchSqlExecutorTests {
 
     // fewer items than a batch at loop entry: the runner must pass through the
     // delay window and flush, not treat the non-empty queue as drained
-    final var worker = new Thread(executor::run, "batch-sql-runner");
-    worker.start();
-    try {
-      assertExits(worker, "the runner never flushed the sub-batch-size item");
-    } finally {
-      stop(jdbc, executor, worker);
-    }
+    runToExit(jdbc, executor, "the runner never flushed the sub-batch-size item");
     assertEquals(List.of("a"), prepared);
     assertEquals(1, jdbc.executions);
     assertEquals(1, jdbc.commits);
@@ -604,7 +657,19 @@ final class BatchSqlExecutorTests {
 
     final var sizeAtRelease = new AtomicInteger(-1);
     final var waiterFailure = new AtomicReference<Throwable>();
-    final var worker = new Thread(executor::run, "batch-sql-runner");
+    // a runner that ended holding the lock would leave the signalled waiter queued for it
+    // for good, out of an interrupt's reach: it hands its holds back and reports them
+    final var leakedHolds = new AtomicInteger();
+    final var worker = new Thread(() -> {
+      try {
+        executor.run();
+      } finally {
+        leakedHolds.set(executor.lock.getHoldCount());
+        while (executor.lock.isHeldByCurrentThread()) {
+          executor.lock.unlock();
+        }
+      }
+    }, "batch-sql-runner");
     final var waiter = new Thread(() -> {
       try {
         executor.awaitBatchComplete();
@@ -654,6 +719,7 @@ final class BatchSqlExecutorTests {
       }
 
       assertExits(worker, "the signalled runner must drain its full batch and exit on the fake's interrupt");
+      assertEquals(0, leakedHolds.get(), "the runner ended holding the lock");
       assertExits(waiter, "completion never signalled the waiter");
       assertNull(waiterFailure.get());
       // the waiter was only released once the batch had fully executed
@@ -668,14 +734,14 @@ final class BatchSqlExecutorTests {
   }
 
   @Test
-  void aFailedMultiRowBatchRequeuesEveryItem() {
+  void aFailedMultiRowBatchRequeuesEveryItem() throws InterruptedException {
     final var jdbc = new FakeJdbc();
     jdbc.failFirst = 1;
     jdbc.interruptOnExecution = 2;
     final var prepared = new ArrayList<String>();
     // each item expands to two rows: the row count reaches the batch size
     // after two items, and a failure must requeue both of them
-    final var executor = BatchSqlExecutor.create(
+    final var executor = (BatchSqlExecutorImpl<String>) BatchSqlExecutor.create(
         String.class,
         jdbc.dataSource(),
         "INSERT INTO items (v) VALUES (?)",
@@ -691,7 +757,7 @@ final class BatchSqlExecutorTests {
     executor.queue("b");
     executor.queue("c");
 
-    executor.run();
+    runToExit(jdbc, executor, "the runner never retried the failed batch and flushed the remainder");
 
     // the failed two-item batch is retried whole, then the remainder flushes
     assertEquals(List.of("a", "b", "a", "b", "c"), prepared);
@@ -704,6 +770,7 @@ final class BatchSqlExecutorTests {
     final var jdbc = new FakeJdbc();
     jdbc.interruptOnExecution = 2;
     final var prepared = new ArrayList<String>();
+    final var heartbeat = boundedHeartbeat(2);
     // a preparer may add no rows for an item (e.g. filtered out); more items
     // than the batch size must still cycle through without overflowing batch[]
     final var executor = BatchSqlExecutor.create(
@@ -716,7 +783,8 @@ final class BatchSqlExecutorTests {
           return 0;
         },
         Duration.ZERO,
-        Backoff.single(MILLISECONDS, 0)
+        Backoff.single(MILLISECONDS, 0),
+        heartbeat
     );
     executor.queue("a");
     executor.queue("b");
@@ -729,6 +797,7 @@ final class BatchSqlExecutorTests {
     }
     assertEquals(List.of("a", "b", "c"), prepared);
     assertEquals(2, jdbc.executions);
+    assertEquals(2, heartbeat.ticks());
   }
 
   @Test
@@ -740,6 +809,7 @@ final class BatchSqlExecutorTests {
           throw new IllegalStateException("pool torn down");
         }
     );
+    final var heartbeat = boundedHeartbeat(0);
     final var executor = BatchSqlExecutor.create(
         String.class,
         badDataSource,
@@ -747,7 +817,8 @@ final class BatchSqlExecutorTests {
         2,
         (ps, item) -> 1,
         Duration.ZERO,
-        Backoff.single(MILLISECONDS, 0)
+        Backoff.single(MILLISECONDS, 0),
+        heartbeat
     );
     executor.queue("a");
     executor.queue("b");
@@ -758,6 +829,7 @@ final class BatchSqlExecutorTests {
       assertDoesNotThrow(executor::run);
       log.assertLogged("Unexpected error executing batch.");
     }
+    assertEquals(0, heartbeat.ticks());
   }
 
   @Test
@@ -766,7 +838,8 @@ final class BatchSqlExecutorTests {
     jdbc.failFirst = 1;
     jdbc.interruptOnExecution = 2;
     final var prepared = new ArrayList<String>();
-    final var executor = createExecutor(jdbc, 2, prepared);
+    final var heartbeat = boundedHeartbeat(2);
+    final var executor = createExecutor(jdbc, 2, prepared, Duration.ZERO, heartbeat);
     executor.queue("a");
     executor.queue("b");
 
@@ -783,6 +856,7 @@ final class BatchSqlExecutorTests {
     assertEquals(2, jdbc.executions);
     // only the successful execution commits
     assertEquals(1, jdbc.commits);
+    assertEquals(2, heartbeat.ticks());
   }
 
   @Test
@@ -794,7 +868,7 @@ final class BatchSqlExecutorTests {
     jdbc.failConnection = 2;
     jdbc.interruptOnExecution = 2;
     final var prepared = new ArrayList<String>();
-    final var heartbeat = new RecordingHeartbeat();
+    final var heartbeat = boundedHeartbeat(3);
     final var executor = createExecutor(jdbc, 2, prepared, Duration.ZERO, heartbeat);
     executor.queue("a");
     executor.queue("b");
@@ -818,7 +892,7 @@ final class BatchSqlExecutorTests {
   }
 
   @Test
-  void aConnectionFailureAfterARequeuedRemainderKeepsTheRunnerAlive() {
+  void aConnectionFailureAfterARequeuedRemainderKeepsTheRunnerAlive() throws InterruptedException {
     final var jdbc = new FakeJdbc();
     // a sub-batch-size remainder fails and is requeued; the runner then passes through
     // the fill/wait block, which clears batch[], before the retry's getConnection fails
@@ -831,7 +905,7 @@ final class BatchSqlExecutorTests {
     executor.queue("a");
 
     try (final var log = LogCapture.attach(BatchSqlExecutor.class.getName())) {
-      executor.run();
+      runToExit(jdbc, executor, "the runner never retried the requeued remainder");
       log.assertLogged("Failed 2 times");
       // requeueing the cleared slots would push a null into the deque and end the run
       assertTrue(log.messages().stream().noneMatch(m -> m.contains("Unexpected error")),
