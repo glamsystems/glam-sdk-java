@@ -5,8 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 /// Joins a loop thread that is expected to exit on its own, bounded only in the failure
 /// direction: a loop that keeps running because a tick went missing fails the assertion
 /// rather than hanging the test, and the bound sits well inside the mutation watchdog's
-/// budget. The thread is interrupted and joined again either way, so nothing leaks into
-/// the next test or the next mutant.
+/// budget. The thread is interrupted and joined again either way.
 public final class Workers {
 
   public static final long FIXTURE_DEADLINE_MILLIS = 500L;

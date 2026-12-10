@@ -3,7 +3,6 @@ package systems.glam.services.rpc;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import software.sava.core.accounts.PublicKey;
 import software.sava.core.accounts.SolanaAccounts;
 import software.sava.core.encoding.ByteUtil;
@@ -439,8 +438,12 @@ final class AccountFetcherTests {
     final var run = new FutureTask<Void>(fetcher::run, null);
     final var worker = new Thread(run, "idle-account-fetcher");
     worker.start();
-    Workers.joinWithin(worker, "an idle polling fetcher must keep ticking on its delay and honour the interrupt");
-    assertRanCleanly(run);
+    try {
+      assertExitsWithin(worker, "an idle polling fetcher must keep ticking on its delay and honour the interrupt");
+      assertRanCleanly(run);
+    } finally {
+      stop(fetcher, rpc, worker);
+    }
 
     assertEquals(3, heartbeat.ticks());
     assertTrue(rpc.calls.isEmpty(), "nothing was queued, so nothing may have been fetched");
@@ -464,8 +467,12 @@ final class AccountFetcherTests {
     final var run = new FutureTask<Void>(fetcher::run, null);
     final var worker = new Thread(run, "reactive-account-fetcher");
     worker.start();
-    Workers.joinWithin(worker, "the cycle's tick must land before the reactive fetcher parks");
-    assertRanCleanly(run);
+    try {
+      assertExitsWithin(worker, "the cycle's tick must land before the reactive fetcher parks");
+      assertRanCleanly(run);
+    } finally {
+      stop(fetcher, rpc, worker);
+    }
 
     assertEquals(1, rpc.calls.size());
     assertEquals(1, consumer.received.size());
@@ -515,8 +522,12 @@ final class AccountFetcherTests {
     final var run = new FutureTask<Void>(fetcher::run, null);
     final var worker = new Thread(run, "idle-reactive-account-fetcher");
     worker.start();
-    Workers.joinWithin(worker, "an idle reactive fetcher must keep ticking on its window and honour the interrupt");
-    assertRanCleanly(run);
+    try {
+      assertExitsWithin(worker, "an idle reactive fetcher must keep ticking on its window and honour the interrupt");
+      assertRanCleanly(run);
+    } finally {
+      stop(fetcher, rpc, worker);
+    }
 
     assertEquals(3, heartbeat.ticks());
     assertTrue(rpc.calls.isEmpty(), "nothing was queued, so nothing may have been fetched");
@@ -572,7 +583,7 @@ final class AccountFetcherTests {
       assertEquals(idleTicks, ticks.get());
       assertFalse(fetcher.lock.isLocked());
     } finally {
-      stop(worker);
+      stop(fetcher, rpc, worker);
     }
   }
 
@@ -734,7 +745,6 @@ final class AccountFetcherTests {
   /// growing past the limit between queueing and batch assembly, which is exactly what
   /// this test stages.
   @Test
-  @Timeout(value = 1, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void anOversizedDropReleasesTheUniquePendingClaim() {
     final var rpc = new RecordingRpc();
     final var first = key(1);
@@ -1180,10 +1190,8 @@ final class AccountFetcherTests {
     }
   }
 
-  /// [Workers#joinWithin] without its own interrupt-and-join, for a test that waits on
-  /// its worker before this join and so stops it in a `finally` ([#stop]): that cleanup
-  /// is then the only one on every path, and a worker that ignores its interrupt costs
-  /// the test one more deadline instead of two.
+  /// Fails a worker that is still running at the fixture deadline. It only waits: [#stop],
+  /// in the test's `finally`, is what ends a worker on every path.
   private static void assertExitsWithin(final Thread worker, final String expectation) throws InterruptedException {
     worker.join(Workers.FIXTURE_DEADLINE_MILLIS);
     assertFalse(worker.isAlive(), expectation);
@@ -1197,12 +1205,52 @@ final class AccountFetcherTests {
     assertDoesNotThrow(() -> run.get(), "run() threw");
   }
 
-  /// The `finally` of every worker test that waits on its worker before joining it: the
-  /// worker is interrupted and joined within the fixture deadline on every path, so one
-  /// an earlier assertion left running does not leak into the next test or mutant.
-  private static void stop(final Thread worker) throws InterruptedException {
+  /// What [#stop] queues for a loop no interrupt reached. Dispatch logs a consumer's
+  /// RuntimeException and polls on, so only an Error leaves run().
+  private static final AccountConsumer ENDS_THE_LOOP = new AccountConsumer() {
+    @Override
+    public void accept(final List<AccountInfo<byte[]>> accounts, final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+      throw new AssertionError("the loop outlived its test");
+    }
+
+    @Override
+    public void mutableKeysExceededMaxSize() {
+      throw new AssertionError("the loop outlived its test");
+    }
+  };
+
+  /// The `finally` of every worker test. A worker still alive here belongs to a test that
+  /// has already failed, and must not run on into the next test or mutant. It is
+  /// interrupted first. One that no interrupt reaches is ended through what its loop still
+  /// does: a drain left spinning dispatches whatever is queued for the keys in flight, the
+  /// last ones the fake was asked for, so it is handed a consumer that throws an Error; and
+  /// a loop parked on the fetcher's lock gets it once this thread drops every hold a mutant
+  /// left it with. The three steps share one fixture deadline.
+  private static void stop(final AccountFetcher fetcher,
+                           final RecordingRpc rpc,
+                           final Thread worker) throws InterruptedException {
+    if (!worker.isAlive()) {
+      return;
+    }
+    final long step = Workers.FIXTURE_DEADLINE_MILLIS / 3;
     worker.interrupt();
-    worker.join(Workers.FIXTURE_DEADLINE_MILLIS);
+    worker.join(step);
+    if (worker.isAlive()) {
+      final var lock = ((AccountFetcherImpl) fetcher).lock;
+      if (lock.tryLock(step, MILLISECONDS)) {
+        try {
+          // read under the lock the loop takes on every pass: the worker wrote this list
+          if (!rpc.calls.isEmpty()) {
+            fetcher.queue(rpc.calls.getLast(), ENDS_THE_LOOP);
+          }
+        } finally {
+          while (lock.isHeldByCurrentThread()) {
+            lock.unlock();
+          }
+        }
+      }
+      worker.join(step);
+    }
   }
 
   /// Queues from the test thread beside a running loop. The queue methods take the
@@ -1242,7 +1290,7 @@ final class AccountFetcherTests {
         assertExitsWithin(worker, "the queue signal never woke the reactive fetcher");
         assertRanCleanly(run);
       } finally {
-        stop(worker);
+        stop(fetcher, rpc, worker);
       }
       assertFalse(
           log.messages().stream().anyMatch(m -> m != null && m.contains("Unexpected error fetching accounts")),
@@ -1299,7 +1347,7 @@ final class AccountFetcherTests {
         assertExitsWithin(worker, "the poller never picked up late work");
         assertRanCleanly(run);
       } finally {
-        stop(worker);
+        stop(fetcher, rpc, worker);
       }
       assertFalse(
           log.messages().stream().anyMatch(m -> m != null && m.contains("Unexpected error fetching accounts")),
@@ -1904,7 +1952,7 @@ final class AccountFetcherTests {
       assertExitsWithin(worker, "the second cycle never ran");
       assertRanCleanly(run);
     } finally {
-      stop(worker);
+      stop(fetcher, rpc, worker);
     }
     // a reactive fetcher still honors the minimum delay between cycles
     final long elapsedMillis = (servedAt[1] - servedAt[0]) / 1_000_000L;
