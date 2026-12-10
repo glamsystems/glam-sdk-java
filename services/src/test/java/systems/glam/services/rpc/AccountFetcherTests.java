@@ -38,6 +38,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -362,9 +363,11 @@ final class AccountFetcherTests {
         withinTickBudget(heartbeat)
     );
 
-    final var worker = new Thread(fetcher::run, "idle-account-fetcher");
+    final var run = new FutureTask<Void>(fetcher::run, null);
+    final var worker = new Thread(run, "idle-account-fetcher");
     worker.start();
     Workers.joinWithin(worker, "an idle polling fetcher must keep ticking on its delay and honour the interrupt");
+    assertRanCleanly(run);
 
     assertEquals(3, heartbeat.ticks());
     assertTrue(rpc.calls.isEmpty(), "nothing was queued, so nothing may have been fetched");
@@ -385,9 +388,11 @@ final class AccountFetcherTests {
     final var consumer = new RecordingConsumer();
     fetcher.queue(List.of(present), consumer);
 
-    final var worker = new Thread(fetcher::run, "reactive-account-fetcher");
+    final var run = new FutureTask<Void>(fetcher::run, null);
+    final var worker = new Thread(run, "reactive-account-fetcher");
     worker.start();
     Workers.joinWithin(worker, "the cycle's tick must land before the reactive fetcher parks");
+    assertRanCleanly(run);
 
     assertEquals(1, rpc.calls.size());
     assertEquals(1, consumer.received.size());
@@ -434,9 +439,11 @@ final class AccountFetcherTests {
     final var heartbeat = new RecordingHeartbeat(3);
     final var fetcher = createReactiveFetcher(rpc, MILLISECONDS.toNanos(1), heartbeat);
 
-    final var worker = new Thread(fetcher::run, "idle-reactive-account-fetcher");
+    final var run = new FutureTask<Void>(fetcher::run, null);
+    final var worker = new Thread(run, "idle-reactive-account-fetcher");
     worker.start();
     Workers.joinWithin(worker, "an idle reactive fetcher must keep ticking on its window and honour the interrupt");
+    assertRanCleanly(run);
 
     assertEquals(3, heartbeat.ticks());
     assertTrue(rpc.calls.isEmpty(), "nothing was queued, so nothing may have been fetched");
@@ -466,7 +473,8 @@ final class AccountFetcherTests {
     ticking.set(fetcher);
     final var consumer = new RecordingConsumer();
 
-    final var worker = new Thread(fetcher::run, "reactive-account-fetcher");
+    final var run = new FutureTask<Void>(fetcher::run, null);
+    final var worker = new Thread(run, "reactive-account-fetcher");
     worker.start();
     try {
       assertTrue(parked.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the reactive fetcher never ticked");
@@ -481,6 +489,7 @@ final class AccountFetcherTests {
         fetcher.lock.unlock();
       }
       assertExitsWithin(worker, "the queued batch must wake the runner, which then exits on the fake's interrupt");
+      assertRanCleanly(run);
 
       // the wake-up that found work is not an idle window, and the fake's interrupt
       // makes the next cycle's minimum delay throw before it can tick: no new ticks
@@ -1107,6 +1116,14 @@ final class AccountFetcherTests {
     assertFalse(worker.isAlive(), expectation);
   }
 
+  /// Fails on what run() threw on a worker, once a join has shown the thread ended: a
+  /// thread that dies of that throw has exited like one whose loop returned, and on the
+  /// test thread the throw would have failed the test. So every loop on a thread of its own
+  /// runs as a task that keeps it.
+  private static void assertRanCleanly(final FutureTask<?> run) {
+    assertDoesNotThrow(() -> run.get(), "run() threw");
+  }
+
   /// The `finally` of every worker test that waits on its worker before joining it: the
   /// worker is interrupted and joined within the fixture deadline on every path, so one
   /// an earlier assertion left running does not leak into the next test or mutant.
@@ -1136,7 +1153,8 @@ final class AccountFetcherTests {
     final var fetcher = createReactiveFetcher(rpc, NEVER_LAPSES_NANOS, LoopHeartbeat.NONE);
     final var consumer = new RecordingConsumer();
 
-    final var worker = new Thread(fetcher::run, "account-fetcher");
+    final var run = new FutureTask<Void>(fetcher::run, null);
+    final var worker = new Thread(run, "account-fetcher");
     try (final var log = LogCapture.attach(AccountFetcher.class.getName())) {
       worker.start();
       try {
@@ -1149,6 +1167,7 @@ final class AccountFetcherTests {
         // queueing must signal the parked fetcher awake
         queueBeside(fetcher, () -> fetcher.queue(List.of(present), consumer));
         assertExitsWithin(worker, "the queue signal never woke the reactive fetcher");
+        assertRanCleanly(run);
       } finally {
         stop(worker);
       }
@@ -1187,7 +1206,8 @@ final class AccountFetcherTests {
 
     final var fresh = key(10);
     rpc.universe.put(fresh, account(fresh, 41L, new byte[]{3}));
-    final var worker = new Thread(fetcher::run, "account-fetcher");
+    final var run = new FutureTask<Void>(fetcher::run, null);
+    final var worker = new Thread(run, "account-fetcher");
     try (final var log = LogCapture.attach(AccountFetcher.class.getName())) {
       worker.start();
       try {
@@ -1204,6 +1224,7 @@ final class AccountFetcherTests {
         // late work is picked up by the polling sleep, no signal involved
         queueBeside(fetcher, () -> fetcher.queue(List.of(late), lateConsumer));
         assertExitsWithin(worker, "the poller never picked up late work");
+        assertRanCleanly(run);
       } finally {
         stop(worker);
       }
@@ -1798,7 +1819,8 @@ final class AccountFetcherTests {
     // minimum delay of its own
     fetcher.queue(List.of(first), consumer);
 
-    final var worker = new Thread(fetcher::run, "account-fetcher");
+    final var run = new FutureTask<Void>(fetcher::run, null);
+    final var worker = new Thread(run, "account-fetcher");
     worker.start();
     try {
       assertTrue(firstServed.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the first batch was never fetched");
@@ -1807,6 +1829,7 @@ final class AccountFetcherTests {
       awaitWithin("the minimum delay after the first cycle", () -> worker.getState() == Thread.State.TIMED_WAITING);
       queueBeside(fetcher, () -> fetcher.queue(List.of(second), consumer));
       assertExitsWithin(worker, "the second cycle never ran");
+      assertRanCleanly(run);
     } finally {
       stop(worker);
     }
