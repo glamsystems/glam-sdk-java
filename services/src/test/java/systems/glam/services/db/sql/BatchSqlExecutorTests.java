@@ -433,6 +433,17 @@ final class BatchSqlExecutorTests {
     }
   }
 
+  /// Joins a runner that is expected to end on its own and fails on what its run() threw. A
+  /// thread that dies of that throw has exited like one whose loop returned, and on the
+  /// calling thread the throw would have failed the test: so every runner on a thread of
+  /// its own is a task that keeps it, read here once the join has shown the thread ended.
+  private static void assertExitsCleanly(final Thread worker,
+                                         final FutureTask<?> run,
+                                         final String expectation) throws InterruptedException {
+    assertExits(worker, expectation);
+    assertDoesNotThrow(() -> run.get(), "run() threw");
+  }
+
   /// Runs the loop on a thread of its own and fails unless it ends by itself. For a test
   /// whose runner enters the fill/wait block with fewer than a batch pending and no
   /// interrupt raised yet: a mutant can hold it there without a tick or a call on the
@@ -444,10 +455,7 @@ final class BatchSqlExecutorTests {
     final var worker = new Thread(run, "batch-sql-runner");
     worker.start();
     try {
-      assertExits(worker, expectation);
-      // a thread that dies of what run() threw has exited too: on the calling thread that
-      // throw failed the test, so the task keeps it and it fails the test here
-      assertDoesNotThrow(() -> run.get(), "run() threw");
+      assertExitsCleanly(worker, run, expectation);
     } finally {
       stop(jdbc, executor, worker);
     }
@@ -475,11 +483,12 @@ final class BatchSqlExecutorTests {
     final var heartbeat = new RecordingHeartbeat(3);
     final var executor = createIdleExecutor(jdbc, 2, prepared, heartbeat);
 
-    final var worker = new Thread(executor::run, "batch-sql-idle-runner");
+    final var run = new FutureTask<Void>(executor::run, null);
+    final var worker = new Thread(run, "batch-sql-idle-runner");
     worker.start();
     final boolean batchComplete;
     try {
-      assertExits(worker, "an idle runner must keep ticking on its window and honour the interrupt");
+      assertExitsCleanly(worker, run, "an idle runner must keep ticking on its window and honour the interrupt");
       // read before stop(), which forces the flag for its own cleanup
       batchComplete = executor.batchComplete;
     } finally {
@@ -507,7 +516,8 @@ final class BatchSqlExecutorTests {
       parked.countDown();
     });
 
-    final var worker = new Thread(executor::run, "batch-sql-runner");
+    final var run = new FutureTask<Void>(executor::run, null);
+    final var worker = new Thread(run, "batch-sql-runner");
     worker.start();
     try {
       assertTrue(parked.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the idle runner never ticked");
@@ -521,7 +531,7 @@ final class BatchSqlExecutorTests {
       } finally {
         executor.lock.unlock();
       }
-      assertExits(worker, "the queued item must wake the runner, which then exits on the fake's interrupt");
+      assertExitsCleanly(worker, run, "the queued item must wake the runner, which then exits on the fake's interrupt");
 
       // the wake-up that found work is not an idle window: only the drain ticked
       assertEquals(List.of("a"), prepared);
@@ -660,7 +670,7 @@ final class BatchSqlExecutorTests {
     // a runner that ended holding the lock would leave the signalled waiter queued for it
     // for good, out of an interrupt's reach: it hands its holds back and reports them
     final var leakedHolds = new AtomicInteger();
-    final var worker = new Thread(() -> {
+    final var run = new FutureTask<Void>(() -> {
       try {
         executor.run();
       } finally {
@@ -669,7 +679,8 @@ final class BatchSqlExecutorTests {
           executor.lock.unlock();
         }
       }
-    }, "batch-sql-runner");
+    }, null);
+    final var worker = new Thread(run, "batch-sql-runner");
     final var waiter = new Thread(() -> {
       try {
         executor.awaitBatchComplete();
@@ -718,7 +729,7 @@ final class BatchSqlExecutorTests {
         executor.lock.unlock();
       }
 
-      assertExits(worker, "the signalled runner must drain its full batch and exit on the fake's interrupt");
+      assertExitsCleanly(worker, run, "the signalled runner must drain its full batch and exit on the fake's interrupt");
       assertEquals(0, leakedHolds.get(), "the runner ended holding the lock");
       assertExits(waiter, "completion never signalled the waiter");
       assertNull(waiterFailure.get());
