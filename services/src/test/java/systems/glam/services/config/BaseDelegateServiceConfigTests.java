@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -28,6 +29,8 @@ final class BaseDelegateServiceConfigTests {
 
   private static final String RPC_ENDPOINT = "https://api.mainnet-beta.solana.com";
   private static final String WS_ENDPOINT = "wss://api.mainnet-beta.solana.com";
+  /// More ticks than the configured fetcher's run takes.
+  private static final int TICK_BUDGET = 16;
 
   private static DelegateServiceConfig parseJson(final String json) {
     try (final var httpClient = HttpClient.newHttpClient()) {
@@ -178,10 +181,18 @@ final class BaseDelegateServiceConfigTests {
     // an idle polling fetcher touches no RPC: it only sleeps and ticks, and the
     // second tick interrupts it, so the heartbeat must have reached the loop
     final var heartbeat = new RecordingHeartbeat(2);
-    final var fetcher = config.createAccountFetcher(Set.of(), heartbeat);
-    final var worker = new Thread(fetcher::run, "configured-account-fetcher");
+    final var fetcher = config.createAccountFetcher(Set.of(), () -> {
+      heartbeat.tick();
+      // a loop that lost its sleep reads no interrupt: this throw ends it on its own thread
+      if (heartbeat.ticks() > TICK_BUDGET) {
+        throw new AssertionError("the configured fetcher ticked on past its interrupt: tick " + heartbeat.ticks());
+      }
+    });
+    final var run = new FutureTask<Void>(fetcher::run, null);
+    final var worker = new Thread(run, "configured-account-fetcher");
     worker.start();
     Workers.joinWithin(worker, "the configured fetcher never ticked the supplied heartbeat");
+    assertDoesNotThrow(() -> run.get(), "run() threw");
     assertEquals(2, heartbeat.ticks());
   }
 
