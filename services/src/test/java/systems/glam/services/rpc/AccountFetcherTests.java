@@ -1220,39 +1220,59 @@ final class AccountFetcherTests {
   };
 
   /// The `finally` of every worker test. A worker still alive here belongs to a test that
-  /// has already failed, and must not run on into the next test or mutant. It is
-  /// interrupted first. One that no interrupt reaches is ended through what its loop still
-  /// does: it dispatches whatever is queued for a key of the batch in flight, so every key
-  /// the fake serves gets a consumer of its own that throws an Error. The fetcher knows its
-  /// batch before the fake has recorded the request, so a loop still inside its first fetch
-  /// is reached like one already spinning in the drain. A loop parked on the fetcher's lock
-  /// gets it once this thread drops every hold a mutant left it with. The three steps share
-  /// one fixture deadline.
+  /// has already failed, and must not run on into the next test or mutant. This thread
+  /// drops every hold a mutant left it with on the fetcher's lock, which a loop would
+  /// otherwise wait on for good, interrupts the worker, and hands the rest to a thread of
+  /// its own before it waits on anything, so that nothing which cuts its own waits short
+  /// leaves the worker running. That thread gives the interrupt a moment. A loop that no
+  /// interrupt reaches is ended through what it still does: it dispatches whatever is
+  /// queued for a key of the batch in flight, so every key the fake serves gets a consumer
+  /// of its own that throws an Error. The fetcher knows its batch before the fake has
+  /// recorded the request, so a loop still inside its first fetch is reached like one
+  /// already spinning in the drain. Queueing takes the fetcher's lock, which a stalled loop
+  /// may be holding, so the thread keeps trying for it for as long as the worker is alive:
+  /// no wait that runs out may leave a live worker without the consumer. Only this
+  /// thread's waits are bounded, and they share one fixture deadline.
   private static void stop(final AccountFetcher fetcher,
                            final RecordingRpc rpc,
                            final Thread worker) throws InterruptedException {
     if (!worker.isAlive()) {
       return;
     }
+    final var lock = ((AccountFetcherImpl) fetcher).lock;
+    while (lock.isHeldByCurrentThread()) {
+      lock.unlock();
+    }
     final long step = Workers.FIXTURE_DEADLINE_MILLIS / 3;
-    worker.interrupt();
-    worker.join(step);
-    if (worker.isAlive()) {
-      final var lock = ((AccountFetcherImpl) fetcher).lock;
-      if (lock.tryLock(step, MILLISECONDS)) {
-        try {
-          // the test thread filled this map before it started the worker
-          for (final var key : rpc.universe.keySet()) {
-            fetcher.queue(List.of(key), ENDS_THE_LOOP);
-          }
-        } finally {
-          while (lock.isHeldByCurrentThread()) {
-            lock.unlock();
+    // the test thread filled this map before it started the worker
+    final var keys = List.copyOf(rpc.universe.keySet());
+    final var cleanup = new Thread(() -> {
+      try {
+        worker.join(step);
+        while (worker.isAlive()) {
+          if (lock.tryLock(step, MILLISECONDS)) {
+            try {
+              for (final var key : keys) {
+                fetcher.queue(List.of(key), ENDS_THE_LOOP);
+              }
+              return;
+            } finally {
+              // a mutant may have left this thread a hold with every queue call
+              while (lock.isHeldByCurrentThread()) {
+                lock.unlock();
+              }
+            }
           }
         }
+      } catch (final InterruptedException e) {
+        // nothing interrupts this thread
       }
-      worker.join(step);
-    }
+    }, "account-fetcher-cleanup");
+    cleanup.setDaemon(true);
+    worker.interrupt();
+    cleanup.start();
+    cleanup.join(2 * step);
+    worker.join(step);
   }
 
   /// Queues from the test thread beside a running loop. The queue methods take the
