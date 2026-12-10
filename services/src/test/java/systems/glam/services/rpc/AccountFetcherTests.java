@@ -1222,10 +1222,12 @@ final class AccountFetcherTests {
   /// The `finally` of every worker test. A worker still alive here belongs to a test that
   /// has already failed, and must not run on into the next test or mutant. It is
   /// interrupted first. One that no interrupt reaches is ended through what its loop still
-  /// does: a drain left spinning dispatches whatever is queued for the keys in flight, the
-  /// last ones the fake was asked for, so it is handed a consumer that throws an Error; and
-  /// a loop parked on the fetcher's lock gets it once this thread drops every hold a mutant
-  /// left it with. The three steps share one fixture deadline.
+  /// does: it dispatches whatever is queued for a key of the batch in flight, so every key
+  /// the fake serves gets a consumer of its own that throws an Error. The fetcher knows its
+  /// batch before the fake has recorded the request, so a loop still inside its first fetch
+  /// is reached like one already spinning in the drain. A loop parked on the fetcher's lock
+  /// gets it once this thread drops every hold a mutant left it with. The three steps share
+  /// one fixture deadline.
   private static void stop(final AccountFetcher fetcher,
                            final RecordingRpc rpc,
                            final Thread worker) throws InterruptedException {
@@ -1239,9 +1241,9 @@ final class AccountFetcherTests {
       final var lock = ((AccountFetcherImpl) fetcher).lock;
       if (lock.tryLock(step, MILLISECONDS)) {
         try {
-          // read under the lock the loop takes on every pass: the worker wrote this list
-          if (!rpc.calls.isEmpty()) {
-            fetcher.queue(rpc.calls.getLast(), ENDS_THE_LOOP);
+          // the test thread filled this map before it started the worker
+          for (final var key : rpc.universe.keySet()) {
+            fetcher.queue(List.of(key), ENDS_THE_LOOP);
           }
         } finally {
           while (lock.isHeldByCurrentThread()) {
