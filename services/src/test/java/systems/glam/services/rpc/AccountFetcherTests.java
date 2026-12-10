@@ -1,6 +1,7 @@
 package systems.glam.services.rpc;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import software.sava.core.accounts.PublicKey;
@@ -44,6 +45,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.jupiter.api.Assertions.*;
@@ -180,8 +184,49 @@ final class AccountFetcherTests {
 
   private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
+  /// More records than any test's loop logs.
+  private static final int LOG_BUDGET = 16;
+
+  /// Fails a loop that logs past the budget, on the thread that logs. Two mutants leave the
+  /// loop spinning through nothing else a test could count: a drain that takes the empty
+  /// poll's null for a batch logs its consumer failure on every pass, and a loop that lost
+  /// its delay logs a failed cycle on every pass. Neither ticks, sleeps or fetches, so
+  /// neither reads an interrupt, and the throw is the one thing that ends it. The count is
+  /// each thread's own: a loop that an earlier test left running spends its own budget here
+  /// and not the one of the test that now runs.
+  private final Handler logBudget = new Handler() {
+
+    private final ThreadLocal<int[]> records = ThreadLocal.withInitial(() -> new int[1]);
+
+    @Override
+    public void publish(final LogRecord record) {
+      final int count = ++records.get()[0];
+      if (count > LOG_BUDGET) {
+        throw new AssertionError("the fetcher is failing without an end: log record " + count);
+      }
+    }
+
+    @Override
+    public void flush() {
+    }
+
+    @Override
+    public void close() {
+    }
+  };
+
+  /// Held here for the test's lifetime: the log manager keeps a logger only weakly, and one
+  /// collected before the fetcher's class asks for it would come back without the handler.
+  private final Logger fetcherLogger = Logger.getLogger(AccountFetcher.class.getName());
+
+  @BeforeEach
+  void boundTheLog() {
+    fetcherLogger.addHandler(logBudget);
+  }
+
   @AfterEach
   void tearDown() {
+    fetcherLogger.removeHandler(logBudget);
     executor.shutdownNow();
     // clear the flag a test may have left set so later tests are unaffected
     Thread.interrupted();
@@ -208,6 +253,31 @@ final class AccountFetcherTests {
         pubKey, new Context(slot, null), false, 0, SolanaAccounts.MAIN_NET.systemProgram(),
         BigInteger.ZERO, 0, data
     );
+  }
+
+  /// A caller's list for queueBatchable that fails a request for an empty chunk. The chunk
+  /// loop never cuts one; a loop that a mutant left without its exit cuts nothing else, on
+  /// the caller's thread and through no other call a test could end it by.
+  private static List<PublicKey> refusingEmptyChunks(final List<PublicKey> keys) {
+    return new AbstractList<>() {
+      @Override
+      public PublicKey get(final int index) {
+        return keys.get(index);
+      }
+
+      @Override
+      public int size() {
+        return keys.size();
+      }
+
+      @Override
+      public List<PublicKey> subList(final int fromIndex, final int toIndex) {
+        if (fromIndex == toIndex) {
+          throw new AssertionError("queueBatchable cut an empty chunk at " + fromIndex);
+        }
+        return keys.subList(fromIndex, toIndex);
+      }
+    };
   }
 
   private static class RecordingConsumer implements AccountConsumer {
@@ -592,7 +662,7 @@ final class AccountFetcherTests {
 
     final var fetcher = createFetcher(rpc, Set.of());
     final var consumer = new RecordingConsumer();
-    fetcher.queueBatchable(keys, consumer);
+    fetcher.queueBatchable(refusingEmptyChunks(keys), consumer);
     fetcher.run();
 
     assertEquals(3, rpc.calls.size());
@@ -652,7 +722,7 @@ final class AccountFetcherTests {
     final var consumer = new RecordingConsumer();
     assertThrows(IllegalStateException.class, () -> fetcher.queue(tooMany, consumer));
     // batchable overloads are the escape hatch and must not throw
-    assertDoesNotThrow(() -> fetcher.queueBatchable(tooMany, consumer));
+    assertDoesNotThrow(() -> fetcher.queueBatchable(refusingEmptyChunks(tooMany), consumer));
   }
 
   /// An oversized drop must release the unique-pending claim: without the release the
@@ -1664,7 +1734,7 @@ final class AccountFetcherTests {
     final int max = SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS;
     final int total = (2 * max) + (max / 2);
     final var keys = keyRange(10, total);
-    fetcher.queueBatchable(keys, new RecordingConsumer());
+    fetcher.queueBatchable(refusingEmptyChunks(keys), new RecordingConsumer());
 
     // one batch per chunk, in list order: two full requests, then the remainder
     assertEquals(Set.copyOf(keys.subList(0, max)), Set.copyOf(fetcher.createBatch()));
