@@ -38,6 +38,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
@@ -224,11 +225,67 @@ final class AccountFetcherTests {
     }
   }
 
+  /// More ticks than any run on the test thread takes.
+  private static final int TICK_BUDGET = 16;
+
+  /// The heartbeat of a fetcher whose loop runs on the test thread, where the fake's
+  /// interrupt is the only end of run(). A mutant takes that end away when it leaves the
+  /// queue empty or fails every cycle ahead of its fetch: the loop then polls on, and no
+  /// one is left to stop it. Each polling pass ticks, so the tick past the budget fails
+  /// the run where it stands -- and a pass that lost its sleep with it, which no interrupt
+  /// would reach. A polling loop on a worker takes it too where its tick count is fixed:
+  /// there the throw ends a thread that a bounded join could only leave spinning.
+  private static LoopHeartbeat withinTickBudget(final LoopHeartbeat heartbeat) {
+    final var ticks = new AtomicInteger();
+    return () -> {
+      final int tick = ticks.incrementAndGet();
+      if (tick > TICK_BUDGET) {
+        throw new AssertionError("the fetcher is polling without an end: tick " + tick);
+      }
+      heartbeat.tick();
+    };
+  }
+
+  /// Runs the loop on the test thread and interrupts it at the fixture deadline, failing the
+  /// test if it came to that. For a run whose next batch is queued from a tick: a mutant that
+  /// drops the tick leaves the loop sleeping on an empty queue, which no tick budget counts
+  /// and whose sleep reads the interrupt. The loop stays on this thread so that one no
+  /// interrupt reaches still ends with the mutation watchdog, not in a thread left spinning.
+  private static void runWithinTheFixtureDeadline(final AccountFetcher fetcher) throws InterruptedException {
+    final var testThread = Thread.currentThread();
+    final var ended = new CountDownLatch(1);
+    final var overdue = new AtomicBoolean();
+    final var deadline = new Thread(() -> {
+      try {
+        if (!ended.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS)) {
+          overdue.set(true);
+          testThread.interrupt();
+        }
+      } catch (final InterruptedException e) {
+        // nothing interrupts this thread
+      }
+    }, "account-fetcher-deadline");
+    deadline.start();
+    try {
+      fetcher.run();
+    } finally {
+      ended.countDown();
+      deadline.join();
+    }
+    assertFalse(overdue.get(), "the loop was still running at the fixture deadline");
+  }
+
+  /// For a test that never runs the loop: nothing there needs a tick budget, so its fetcher
+  /// comes from the default factory, which no other test hands a set of always-fetch keys.
+  private AccountFetcherImpl createDirectFetcher(final RecordingRpc rpc, final Set<PublicKey> alwaysFetch) {
+    return (AccountFetcherImpl) AccountFetcher.createFetcher(Duration.ofMillis(1), false, createCaller(rpc), alwaysFetch);
+  }
+
   private AccountFetcher createFetcher(final RecordingRpc rpc, final Set<PublicKey> alwaysFetch) {
     // one millisecond is the floor a polling fetcher accepts; the fake
     // interrupts the thread on its last batch, so the sleep throws at once
     // rather than actually waiting
-    return AccountFetcher.createFetcher(Duration.ofMillis(1), false, createCaller(rpc), alwaysFetch);
+    return createFetcher(rpc, alwaysFetch, withinTickBudget(LoopHeartbeat.NONE));
   }
 
   private AccountFetcher createFetcher(final RecordingRpc rpc,
@@ -242,7 +299,7 @@ final class AccountFetcherTests {
     final var rpc = new RecordingRpc();
     rpc.interruptOnCall = 2;
     final var heartbeat = new RecordingHeartbeat();
-    final var fetcher = createFetcher(rpc, Set.of(), heartbeat);
+    final var fetcher = createFetcher(rpc, Set.of(), withinTickBudget(heartbeat));
     // a full batch and a one-key batch cannot share one request: two cycles,
     // and the fake's interrupt on the second makes its trailing sleep throw
     // before any tick could land there
@@ -273,7 +330,7 @@ final class AccountFetcherTests {
     final var present = key(1);
     rpc.universe.put(present, account(present, 1L, new byte[]{1}));
     final var heartbeat = new RecordingHeartbeat();
-    final var fetcher = createFetcher(rpc, Set.of(), heartbeat);
+    final var fetcher = createFetcher(rpc, Set.of(), withinTickBudget(heartbeat));
     final var consumer = new RecordingConsumer();
     fetcher.queue(List.of(present), consumer);
 
@@ -302,7 +359,7 @@ final class AccountFetcherTests {
     final var fetcher = new AccountFetcherImpl(
         Duration.ofMillis(1), false, createCaller(rpc), Set.of(),
         NEVER_LAPSES_NANOS,
-        heartbeat
+        withinTickBudget(heartbeat)
     );
 
     final var worker = new Thread(fetcher::run, "idle-account-fetcher");
@@ -414,7 +471,7 @@ final class AccountFetcherTests {
     try {
       assertTrue(parked.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the reactive fetcher never ticked");
       final int idleTicks;
-      fetcher.lock.lock();
+      assertTrue(fetcher.lock.tryLock(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the ticking runner never released the lock");
       try {
         // holding the lock the runner is inside its timed park, so this count is
         // stable and the batch lands before that park's own emptiness check
@@ -640,16 +697,16 @@ final class AccountFetcherTests {
     rpc.universe.put(present, account(present, 1L, new byte[]{1}));
     final var fetcherRef = new java.util.concurrent.atomic.AtomicReference<AccountFetcher>();
     final var recovered = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CompletableFuture<AccountResult>>();
-    final var fetcher = createFetcher(rpc, Set.of(), () -> {
+    final var fetcher = createFetcher(rpc, Set.of(), withinTickBudget(() -> {
       if (recovered.get() == null) {
         recovered.set(fetcherRef.get().priorityQueue(List.of(present)));
       }
-    });
+    }));
     fetcherRef.set(fetcher);
 
     final var poisoned = fetcher.priorityQueue(List.of(present));
     try (final var log = LogCapture.attach(AccountFetcher.class.getName())) {
-      fetcher.run();
+      runWithinTheFixtureDeadline(fetcher);
       log.assertLogged("Unexpected error fetching accounts; continuing to poll.");
     }
 
@@ -675,6 +732,8 @@ final class AccountFetcherTests {
     assertFalse(future.isDone());
     fetcher.run();
 
+    // read without waiting: a batch the loop dropped would park this thread in join()
+    assertTrue(future.isDone(), "the loop ended without completing the batch's future");
     final var result = future.join();
     assertArrayEquals(new byte[]{9}, result.accountMap().get(present).data());
     assertEquals(1, result.accounts().size());
@@ -1056,6 +1115,18 @@ final class AccountFetcherTests {
     worker.join(Workers.FIXTURE_DEADLINE_MILLIS);
   }
 
+  /// Queues from the test thread beside a running loop. The queue methods take the
+  /// fetcher's lock with no bound of their own, so it is taken and handed back here first,
+  /// within the fixture deadline: a loop that a mutant left holding the lock fails the test
+  /// instead of parking its thread for good. The call itself runs without the hold, so it
+  /// still has to take the lock it signals under.
+  private static void queueBeside(final AccountFetcher fetcher, final Runnable queue) throws InterruptedException {
+    final var lock = ((AccountFetcherImpl) fetcher).lock;
+    assertTrue(lock.tryLock(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the running loop kept the fetcher's lock");
+    lock.unlock();
+    queue.run();
+  }
+
   @Test
   void reactiveFetchersParkAndWakeOnQueueSignals() throws InterruptedException {
     final var rpc = new RecordingRpc();
@@ -1076,7 +1147,7 @@ final class AccountFetcherTests {
         awaitWithin("the reactive fetcher parked", () -> worker.getState() == Thread.State.TIMED_WAITING);
 
         // queueing must signal the parked fetcher awake
-        fetcher.queue(List.of(present), consumer);
+        queueBeside(fetcher, () -> fetcher.queue(List.of(present), consumer));
         assertExitsWithin(worker, "the queue signal never woke the reactive fetcher");
       } finally {
         stop(worker);
@@ -1105,6 +1176,10 @@ final class AccountFetcherTests {
     final var fetcher = createFetcher(rpc, Set.of(always), () -> {
       if (rpc.calls.size() == 1) {
         quietPasses.countDown();
+      } else if (rpc.calls.size() >= rpc.interruptOnCall) {
+        // the sleep ahead of this tick reads that fetch's interrupt: a pass that lost its
+        // sleep reads none, and this throw is what ends it on its own thread
+        throw new AssertionError("the poller ticked after the fetch that interrupts it");
       }
     });
     final var consumer = new RecordingConsumer();
@@ -1118,7 +1193,7 @@ final class AccountFetcherTests {
       try {
         // a fresh key: a subset of the always-fetch set would ride the current
         // batch instead of queueing, and would not wake the poller
-        fetcher.queue(List.of(fresh), consumer);
+        queueBeside(fetcher, () -> fetcher.queue(List.of(fresh), consumer));
 
         // an empty queue means waiting, not free-running cycles of the
         // always-fetch keys
@@ -1127,7 +1202,7 @@ final class AccountFetcherTests {
         assertEquals(1, rpc.calls.size(), "the poller cycled on an empty queue");
 
         // late work is picked up by the polling sleep, no signal involved
-        fetcher.queue(List.of(late), lateConsumer);
+        queueBeside(fetcher, () -> fetcher.queue(List.of(late), lateConsumer));
         assertExitsWithin(worker, "the poller never picked up late work");
       } finally {
         stop(worker);
@@ -1345,7 +1420,7 @@ final class AccountFetcherTests {
     final var always = key(1);
     final var first = key(2);
     final var second = key(3);
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of(always));
+    final var fetcher = createDirectFetcher(rpc, Set.of(always));
 
     fetcher.queue(List.of(first));
     assertEquals(Set.of(always, first), Set.copyOf(fetcher.createBatch()));
@@ -1364,7 +1439,7 @@ final class AccountFetcherTests {
     for (int i = 0; i < 3; ++i) {
       alwaysFetch.add(key(100 + i));
     }
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, alwaysFetch);
+    final var fetcher = createDirectFetcher(rpc, alwaysFetch);
     final var firstKeys = new ArrayList<PublicKey>(99);
     for (int i = 0; i < 99; ++i) {
       firstKeys.add(key(1_000 + i));
@@ -1396,7 +1471,7 @@ final class AccountFetcherTests {
     final var rpc = new RecordingRpc();
     final var always = key(1);
     final var neighbor = key(2);
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of(always));
+    final var fetcher = createDirectFetcher(rpc, Set.of(always));
     final var oversizedConsumer = new RecordingConsumer();
     final var mutableKeys = new ArrayList<PublicKey>();
     mutableKeys.add(key(3));
@@ -1417,7 +1492,7 @@ final class AccountFetcherTests {
     final var rpc = new RecordingRpc();
     final var always = key(1);
     final var next = key(2);
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of(always));
+    final var fetcher = createDirectFetcher(rpc, Set.of(always));
     final var consumer = new RecordingConsumer();
     final var mutableKeys = new ArrayList<PublicKey>();
     mutableKeys.add(key(3));
@@ -1438,7 +1513,7 @@ final class AccountFetcherTests {
   @Test
   void directAssemblyMergesWorkThatFitsBehindADeferredBatch() {
     final var rpc = new RecordingRpc();
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of());
+    final var fetcher = createDirectFetcher(rpc, Set.of());
     final var firstKeys = new ArrayList<PublicKey>(60);
     final var deferredKeys = new ArrayList<PublicKey>(90);
     final var fittingKeys = new ArrayList<PublicKey>(30);
@@ -1471,7 +1546,7 @@ final class AccountFetcherTests {
   @Test
   void directFullBatchAbsorbsOnlyCoveredWork() {
     final var rpc = new RecordingRpc();
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of());
+    final var fetcher = createDirectFetcher(rpc, Set.of());
     final var full = new ArrayList<PublicKey>(SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS);
     for (int i = 0; i < SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS; ++i) {
       full.add(key(1_000 + i));
@@ -1491,7 +1566,7 @@ final class AccountFetcherTests {
   @Test
   void directLastDeferredBatchEndsTheScan() {
     final var rpc = new RecordingRpc();
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of());
+    final var fetcher = createDirectFetcher(rpc, Set.of());
     final var firstKeys = new ArrayList<PublicKey>(60);
     final var deferredKeys = new ArrayList<PublicKey>(90);
     for (int i = 0; i < 60; ++i) {
@@ -1526,7 +1601,7 @@ final class AccountFetcherTests {
   @Test
   void directPriorityCallbackBatchesJumpTheQueue() {
     final var rpc = new RecordingRpc();
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of());
+    final var fetcher = createDirectFetcher(rpc, Set.of());
     final var waitingKeys = keyRange(1_000, SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS);
     final var urgent = key(1);
     fetcher.queue(waitingKeys, new RecordingConsumer());
@@ -1544,7 +1619,7 @@ final class AccountFetcherTests {
   @Test
   void directPriorityUniqueBatchesJumpTheQueueOncePerConsumer() {
     final var rpc = new RecordingRpc();
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of());
+    final var fetcher = createDirectFetcher(rpc, Set.of());
     final var waitingKeys = keyRange(1_000, SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS);
     final var urgent = key(1);
     final var consumer = new RecordingConsumer();
@@ -1564,7 +1639,7 @@ final class AccountFetcherTests {
   @Test
   void directBatchableListsChunkAtTheRpcLimit() {
     final var rpc = new RecordingRpc();
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of());
+    final var fetcher = createDirectFetcher(rpc, Set.of());
     final int max = SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS;
     final int total = (2 * max) + (max / 2);
     final var keys = keyRange(10, total);
@@ -1583,7 +1658,7 @@ final class AccountFetcherTests {
   @Test
   void directSmallBatchableListsAreQueuedWhole() {
     final var rpc = new RecordingRpc();
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of());
+    final var fetcher = createDirectFetcher(rpc, Set.of());
     final var a = key(1);
     final var b = key(2);
     fetcher.queueBatchable(List.of(a, b), new RecordingConsumer());
@@ -1617,7 +1692,7 @@ final class AccountFetcherTests {
   void directFailedBatchFailsFuturesRequeuesCallbacksAndReleasesTheLock() {
     final var rpc = new RecordingRpc();
     final var requested = key(1);
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of());
+    final var fetcher = createDirectFetcher(rpc, Set.of());
     final var retried = new RecordingConsumer();
     final var future = fetcher.priorityQueue(List.of(requested));
     fetcher.queue(List.of(requested), retried);
@@ -1639,7 +1714,7 @@ final class AccountFetcherTests {
     final var rpc = new RecordingRpc();
     final var stale = key(1);
     final var fresh = key(2);
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of());
+    final var fetcher = createDirectFetcher(rpc, Set.of());
     final var failed = fetcher.priorityQueue(List.of(stale));
     assertEquals(List.of(stale), fetcher.createBatch());
 
@@ -1730,7 +1805,7 @@ final class AccountFetcherTests {
       // the minimum delay is the only timed wait after a served cycle: once the worker is
       // in it, the next batch's signal arrives mid-delay and must not cut it short
       awaitWithin("the minimum delay after the first cycle", () -> worker.getState() == Thread.State.TIMED_WAITING);
-      fetcher.queue(List.of(second), consumer);
+      queueBeside(fetcher, () -> fetcher.queue(List.of(second), consumer));
       assertExitsWithin(worker, "the second cycle never ran");
     } finally {
       stop(worker);
