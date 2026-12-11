@@ -1,5 +1,12 @@
 # Changelog
 
+## [25.26.1](https://github.com/glamsystems/glam-sdk-java/compare/25.26.0...25.26.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **sdk:** give a derived account its derivation whatever its role label ([6e14b52](https://github.com/glamsystems/glam-sdk-java/commit/6e14b52639c6f6927a9b2fc56f09d89a3934cce6))
+
 ## [25.26.0](https://github.com/glamsystems/glam-sdk-java/compare/25.25.0...25.26.0) (2026-12-08)
 
 
