@@ -143,8 +143,7 @@ policy is sava-build's `HARDENING.md`; its process contract for changes here:
 
 - A release pull request merges only once idl-src-gen's `consumer/release-check.sh` has passed
   on it, with `confirm` run immediately before merging; the script's header gives the phases.
-  Its `certify` takes `--max-fuzz-time=300 --max-parallel-fuzz-targets=3`. It does not check
-  `glamMappingsDir`: make sure none is set.
+  It does not check `glamMappingsDir`: make sure none is set.
 - Sava's ArcMutate certificate does not cover `systems.glam.*`; never copy its licence here
   (HARDENING.md, "ArcMutate is an optional eligible-OSS toolchain, not a prerequisite").
 - Tests run on the module path and PIT on the class path, so a `ServiceLoader` provider needs
