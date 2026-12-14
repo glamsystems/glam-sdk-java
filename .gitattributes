@@ -1,0 +1,2 @@
+# the fuzz seed tests hold these files to their exact text
+sdk/src/test/resources/fuzz/mappingIndex/* -text

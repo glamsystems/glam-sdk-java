@@ -161,6 +161,27 @@ final class FileUtilsTests {
     try (final var in = FileUtilsTests.class.getResourceAsStream("/fuzz/accountData/bomb-16m-zeros.gz")) {
       java.nio.file.Files.copy(java.util.Objects.requireNonNull(in), bomb);
     }
+    // any unreadable file draws the refusal below, so first the seed must be a bomb: a small file
+    // that inflates, well formed, to its 16 MiB of zeros, read here apart from the reader under
+    // test and bounded
+    final int sixteenMiB = 16 << 20;
+    long inflated = 0;
+    long nonZero = 0;
+    try (final var in = new GZIPInputStream(Files.newInputStream(bomb))) {
+      final byte[] chunk = new byte[1 << 16];
+      for (int n; inflated <= sixteenMiB && (n = in.read(chunk)) >= 0; inflated += n) {
+        for (int i = 0; i < n; ++i) {
+          if (chunk[i] != 0) {
+            ++nonZero;
+          }
+        }
+      }
+    }
+    assertEquals(sixteenMiB, inflated);
+    assertEquals(0, nonZero);
+    assertTrue(inflated > FileUtils.MAX_ACCOUNT_DATA_LENGTH);
+    assertTrue(Files.size(bomb) * 100 < inflated, "the seed inflates less than a hundredfold");
+
     final var result = FileUtils.readAccountData(bomb);
     org.junit.jupiter.api.Assertions.assertSame(AccountData.EMPTY, result);
     org.junit.jupiter.api.Assertions.assertFalse(java.nio.file.Files.exists(bomb),

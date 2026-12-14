@@ -11,6 +11,7 @@
 *
 
 ### Root files ###
+!/.gitattributes
 !/.gitignore
 !/.release-please-manifest.json
 !/AGENTS.md

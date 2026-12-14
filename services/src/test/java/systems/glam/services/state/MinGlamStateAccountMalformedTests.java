@@ -241,6 +241,13 @@ final class MinGlamStateAccountMalformedTests {
     return MinGlamStateAccountTests.fixtureData().length - (prefixOffset + Integer.BYTES) + 1;
   }
 
+  /// The fixture with the int at `prefixOffset` replaced by `count`.
+  static byte[] corrupted(final int prefixOffset, final int count) {
+    final byte[] corrupt = MinGlamStateAccountTests.fixtureData();
+    ByteUtil.putInt32LE(corrupt, prefixOffset, count);
+    return corrupt;
+  }
+
   /// A corrupt count in an update must be refused at the count, before anything is allocated
   /// from it, and the same way the parse path refuses the very same bytes. The parse is the
   /// oracle: for one corrupted count it throws one specific exception, and an update of a good
@@ -249,8 +256,7 @@ final class MinGlamStateAccountMalformedTests {
   /// IndexOutOfBoundsException too, just later: the walk reading past the end of the account,
   /// or `readArray` running out of keys after an allocation the count had sized.
   private static void assertRefusedOnUpdateAsAtParse(final int prefixOffset, final int count) {
-    final byte[] corrupt = MinGlamStateAccountTests.fixtureData();
-    ByteUtil.putInt32LE(corrupt, prefixOffset, count);
+    final byte[] corrupt = corrupted(prefixOffset, count);
 
     final var atParse = assertThrows(
         IndexOutOfBoundsException.class,
@@ -322,7 +328,6 @@ final class MinGlamStateAccountMalformedTests {
   }
 
   /// Before the fix: a raw `NegativeArraySizeException` from `new PublicKey[numExternalPositions]`.
-  /// The `negative-external-positions-count` fuzz seed is these bytes.
   @Test
   void aNegativeExternalPositionsCountIsRejectedOnUpdate() {
     assertRefusedOnUpdateAsAtParse(externalPositionsCountOffset(MinGlamStateAccountTests.fixtureData()), -1);
@@ -340,27 +345,27 @@ final class MinGlamStateAccountMalformedTests {
   /// The first integration ACL's policy count, and its first policy's data length: the nested
   /// prefixes both walks iterate. Located with the generated parser, which also confirms the
   /// fixture still holds an ACL with a policy for these tests to corrupt.
-  private static int policyCountOffset(final byte[] data) {
+  static int policyCountOffset(final byte[] data) {
     final var stateAccount = StateAccount.read(data, 0);
     assertTrue(stateAccount.integrationAcls()[0].protocolPolicies().length > 0,
         "the fixture's first integration ACL must carry a policy");
     return integrationsCountOffset(data) + Integer.BYTES + IntegrationAcl.PROTOCOL_POLICIES_OFFSET;
   }
 
-  private static int policyDataLengthOffset(final byte[] data) {
+  static int policyDataLengthOffset(final byte[] data) {
     return policyCountOffset(data) + Integer.BYTES + ProtocolPolicy.DATA_OFFSET;
   }
 
   /// The first delegate's integration-permissions count, and its first entry's protocol
   /// permissions count.
-  private static int integrationPermissionsCountOffset(final byte[] data) {
+  static int integrationPermissionsCountOffset(final byte[] data) {
     final var stateAccount = StateAccount.read(data, 0);
     assertTrue(stateAccount.delegateAcls()[0].integrationPermissions().length > 0,
         "the fixture's first delegate must carry an integration permission");
     return delegatesCountOffset(data) + Integer.BYTES + DelegateAcl.INTEGRATION_PERMISSIONS_OFFSET;
   }
 
-  private static int protocolPermissionsCountOffset(final byte[] data) {
+  static int protocolPermissionsCountOffset(final byte[] data) {
     return integrationPermissionsCountOffset(data) + Integer.BYTES
         + IntegrationPermissions.PROTOCOL_PERMISSIONS_OFFSET;
   }
@@ -373,15 +378,15 @@ final class MinGlamStateAccountMalformedTests {
     assertRefusedOnUpdateAsAtParse(prefixOffset, oneMoreThanRemaining(prefixOffset));
   }
 
+  static final int NEGATIVE_POLICY_DATA_LENGTH = -(ProtocolPolicy.DATA_OFFSET + Integer.BYTES);
+
   /// A policy is its two-byte flag plus a length-prefixed data vector, so this length cancels the
   /// rest of the stride and holds the walk in place: with a large policy count beside it, both
   /// walks spun for billions of iterations without moving. The length is refused instead.
   @Test
   void aNegativePolicyDataLengthIsRejected() {
     assertRefusedOnUpdateAsAtParse(
-        policyDataLengthOffset(MinGlamStateAccountTests.fixtureData()),
-        -(ProtocolPolicy.DATA_OFFSET + Integer.BYTES)
-    );
+        policyDataLengthOffset(MinGlamStateAccountTests.fixtureData()), NEGATIVE_POLICY_DATA_LENGTH);
   }
 
   @Test
@@ -396,15 +401,18 @@ final class MinGlamStateAccountMalformedTests {
     assertRefusedOnUpdateAsAtParse(protocolPermissionsCountOffset(MinGlamStateAccountTests.fixtureData()), -1);
   }
 
+  static final long WRAPPED_PROTOCOL_PERMISSIONS_BLOCK = (1L << Integer.SIZE)
+      - (IntegrationPermissions.PROTOCOL_PERMISSIONS_OFFSET + Integer.BYTES);
+  static final int WRAPPING_PROTOCOL_PERMISSIONS_COUNT =
+      (int) (WRAPPED_PROTOCOL_PERMISSIONS_BLOCK / ProtocolPermissions.BYTES);
+
   /// The permission block is the count times ten bytes, an int product: this count wraps it to
   /// exactly minus the rest of the entry's stride, which held both walks in place the way a
   /// negative policy length does. It is refused as a count no account could describe.
   @Test
   void aWrappingProtocolPermissionsCountIsRejected() {
-    final long wrappedBlock = (1L << Integer.SIZE)
-        - (IntegrationPermissions.PROTOCOL_PERMISSIONS_OFFSET + Integer.BYTES);
-    assertEquals(0, wrappedBlock % ProtocolPermissions.BYTES);
-    final int count = (int) (wrappedBlock / ProtocolPermissions.BYTES);
+    assertEquals(0, WRAPPED_PROTOCOL_PERMISSIONS_BLOCK % ProtocolPermissions.BYTES);
+    final int count = WRAPPING_PROTOCOL_PERMISSIONS_COUNT;
     assertEquals(
         -(IntegrationPermissions.PROTOCOL_PERMISSIONS_OFFSET + Integer.BYTES),
         count * ProtocolPermissions.BYTES
