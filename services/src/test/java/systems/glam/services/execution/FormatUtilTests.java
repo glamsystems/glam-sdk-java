@@ -134,6 +134,9 @@ final class FormatUtilTests {
     assertTrue(formatted.contains("\"sig\": \"https://solscan.io/tx/abc\""), formatted);
     assertTrue(formatted.contains("\"numInstructions\": 1"), formatted);
     assertTrue(formatted.contains("\"size\": " + transaction().size()), formatted);
+    // the error form carries every field above too: only a failure reports an error or logs
+    assertFalse(formatted.contains("\"error\""), formatted);
+    assertFalse(formatted.contains("\"logs\""), formatted);
 
     // a blank signature renders as a JSON null, unquoted; so does an absent one
     final var unsigned = FormatUtil.formatTransactionResult(result(null, null, " "));
@@ -153,8 +156,9 @@ final class FormatUtilTests {
         result(error, simulation(List.of("Program log: failed")), null));
     assertTrue(formatted.contains("\"failedIx\""), formatted);
     assertTrue(formatted.contains("\"index\": 0"), formatted);
+    assertTrue(formatted.contains("\"programId\": \"" + key(1).toBase58() + '"'), formatted);
     // 48000 is UnauthorizedSigner in the glam protocol error table
-    assertTrue(formatted.toLowerCase().contains("signer"), formatted);
+    assertTrue(formatted.contains("\"error\": \"Signer is not authorized\""), formatted);
     assertTrue(formatted.contains("Program log: failed"), formatted);
   }
 
@@ -190,7 +194,8 @@ final class FormatUtilTests {
   void durationsFormatWithoutThePtPrefix() {
     assertEquals("1M30S", FormatUtil.formatDuration(java.time.Duration.ofSeconds(90)));
     assertEquals("2M", FormatUtil.formatDuration(
-        java.time.Duration.ofSeconds(150), java.time.temporal.ChronoUnit.MINUTES));
+        java.time.Duration.ofSeconds(150), java.time.temporal.ChronoUnit.MINUTES)
+    );
     assertEquals("3S", FormatUtil.formatDuration(3_444L, java.time.temporal.ChronoUnit.SECONDS));
   }
 
@@ -204,7 +209,8 @@ final class FormatUtilTests {
     final byte[] empty = new byte[4];
     assertEquals(new String(empty), FormatUtil.parseFixLengthString(empty));
     assertEquals("GLAM", FormatUtil.parseFixLengthString(
-        "GLAM".getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+        "GLAM".getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+    );
     // a single leading character: the scan must include index zero
     final byte[] single = new byte[4];
     single[0] = 'X';

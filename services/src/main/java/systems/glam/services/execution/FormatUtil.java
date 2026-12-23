@@ -150,7 +150,7 @@ public final class FormatUtil {
                   }
                 }""",
             index,
-            failedInstruction.programId(),
+            failedInstruction.programId().publicKey(),
             formatAccounts(failedInstruction),
             errorMsg
         ));
