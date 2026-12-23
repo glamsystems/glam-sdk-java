@@ -41,10 +41,6 @@ final class BatchSqlExecutorImpl<T> implements BatchSqlExecutor<T> {
   final ReentrantLock lock;
   private final Condition startWindow;
   private final Condition batchLimit;
-  private final Condition batchCompleteCondition;
-  /// Package-private so tests can sequence the run loop deterministically
-  /// against the queue/await signalling without sleeping on timing guesses.
-  volatile boolean batchComplete;
 
   BatchSqlExecutorImpl(final Class<T> componentType,
                        final DataSource datasource,
@@ -88,8 +84,6 @@ final class BatchSqlExecutorImpl<T> implements BatchSqlExecutor<T> {
     this.lock = new ReentrantLock();
     this.startWindow = lock.newCondition();
     this.batchLimit = lock.newCondition();
-    this.batchCompleteCondition = lock.newCondition();
-    this.batchComplete = true;
   }
 
   /// A cycle is one committed batch. The runner wakes with work (or finds a full batch
@@ -117,8 +111,6 @@ final class BatchSqlExecutorImpl<T> implements BatchSqlExecutor<T> {
           lock.lock();
           try {
             while (pending.isEmpty()) {
-              this.batchComplete = true;
-              this.batchCompleteCondition.signalAll();
               startWindow.awaitNanos(idleTickNanos);
               // queue() adds before it signals, so a wake-up that still finds nothing
               // pending is a lapsed idle window (or a spurious wake-up), not work arriving.
@@ -126,7 +118,6 @@ final class BatchSqlExecutorImpl<T> implements BatchSqlExecutor<T> {
                 heartbeat.tick();
               }
             }
-            this.batchComplete = false;
             for (remainingNanos = batchDelayNanos; pending.size() < batchSize && remainingNanos > 0; ) {
               remainingNanos = batchLimit.awaitNanos(remainingNanos);
             }
@@ -196,20 +187,6 @@ final class BatchSqlExecutorImpl<T> implements BatchSqlExecutor<T> {
       // exit
     } catch (final RuntimeException ex) {
       logger.log(ERROR, "Unexpected error executing batch.", ex);
-    }
-  }
-
-  @Override
-  public void awaitBatchComplete() throws InterruptedException {
-    if (!this.batchComplete) {
-      lock.lock();
-      try {
-        while (!this.batchComplete) {
-          this.batchCompleteCondition.await();
-        }
-      } finally {
-        lock.unlock();
-      }
     }
   }
 

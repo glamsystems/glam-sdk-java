@@ -19,12 +19,10 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
-import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.junit.jupiter.api.Assertions.*;
 
 /// run() executes on the test thread against proxied JDBC interfaces; the fake
@@ -280,7 +278,6 @@ final class BatchSqlExecutorTests {
     assertEquals(batches, jdbc.executions);
     assertEquals(batches, jdbc.commits);
     assertEquals(batches, heartbeat.ticks());
-    assertTrue(executor.batchComplete);
     assertFalse(executor.lock.isLocked());
   }
 
@@ -405,32 +402,21 @@ final class BatchSqlExecutorTests {
     assertFalse(thread.isAlive(), expectation);
   }
 
-  /// Ends every thread a threaded test started, whatever a mutant left it doing, so
-  /// nothing leaks into the next test or the next mutant. An interrupt alone reaches
-  /// neither shape that never blocks: a runner spinning without a blocking call never
-  /// reads it, and a waiter whose await() was removed spins on the open batch holding the
-  /// lock, which leaves a signalled runner in an uninterruptible reacquire. So the fake is
-  /// closed first, the batch is marked complete, and any hold a mutant leaked onto the
-  /// test thread is handed back; only then is each thread interrupted, and all of them are
-  /// joined against one fixture deadline. Cleanup only: it runs after the assertions.
+  /// Ends the runner a threaded test started, whatever a mutant left it doing, so
+  /// nothing leaks into the next test or the next mutant. An interrupt alone does not reach
+  /// a runner spinning without a blocking call, which never reads it, nor one reacquiring a
+  /// lock the test thread still holds. So the fake is closed first and any hold a mutant
+  /// leaked onto the test thread is handed back; only then is the runner interrupted and
+  /// joined within the fixture deadline. Cleanup only: it runs after the assertions.
   private static void stop(final FakeJdbc jdbc,
                            final BatchSqlExecutorImpl<?> executor,
-                           final Thread... threads) throws InterruptedException {
+                           final Thread worker) throws InterruptedException {
     jdbc.closed = true;
-    executor.batchComplete = true;
     while (executor.lock.isHeldByCurrentThread()) {
       executor.lock.unlock();
     }
-    for (final var thread : threads) {
-      thread.interrupt();
-    }
-    final long deadline = System.nanoTime() + MILLISECONDS.toNanos(Workers.FIXTURE_DEADLINE_MILLIS);
-    for (final var thread : threads) {
-      final long remainingMillis = NANOSECONDS.toMillis(deadline - System.nanoTime());
-      if (remainingMillis > 0) {
-        thread.join(remainingMillis);
-      }
-    }
+    worker.interrupt();
+    worker.join(Workers.FIXTURE_DEADLINE_MILLIS);
   }
 
   /// Joins a runner that is expected to end on its own and fails on what its run() threw. A
@@ -486,11 +472,8 @@ final class BatchSqlExecutorTests {
     final var run = new FutureTask<Void>(executor::run, null);
     final var worker = new Thread(run, "batch-sql-idle-runner");
     worker.start();
-    final boolean batchComplete;
     try {
       assertExitsCleanly(worker, run, "an idle runner must keep ticking on its window and honour the interrupt");
-      // read before stop(), which forces the flag for its own cleanup
-      batchComplete = executor.batchComplete;
     } finally {
       stop(jdbc, executor, worker);
     }
@@ -499,7 +482,6 @@ final class BatchSqlExecutorTests {
     assertEquals(3, heartbeat.ticks());
     assertEquals(0, jdbc.executions);
     assertTrue(prepared.isEmpty());
-    assertTrue(batchComplete, "an idle runner leaves no batch open");
     assertFalse(executor.lock.isLocked());
   }
 
@@ -512,9 +494,10 @@ final class BatchSqlExecutorTests {
     // an idle tick is taken under the executor's lock, so once it lands the runner
     // holds the lock until it re-arms its window and parks: the lock is the seam
     final var executor = createIdleExecutor(jdbc, 1, prepared, () -> {
-      ticks.incrementAndGet();
-      parked.countDown();
-    });
+          ticks.incrementAndGet();
+          parked.countDown();
+        }
+    );
 
     final var run = new FutureTask<Void>(executor::run, null);
     final var worker = new Thread(run, "batch-sql-runner");
@@ -544,7 +527,7 @@ final class BatchSqlExecutorTests {
   }
 
   @Test
-  void executesAFullBatchAndCommits() throws InterruptedException {
+  void executesAFullBatchAndCommits() {
     final var jdbc = new FakeJdbc();
     final var prepared = new ArrayList<String>();
     final var heartbeat = boundedHeartbeat(1);
@@ -559,7 +542,8 @@ final class BatchSqlExecutorTests {
       log.assertLogged("Inserted");
       // a clean interrupt exit is not an error; the lock discipline held
       assertTrue(log.messages().stream().noneMatch(m -> m.contains("Unexpected error")),
-          () -> String.join("\n", log.messages()));
+          () -> String.join("\n", log.messages())
+      );
     }
 
     assertEquals(List.of("a", "b", "c"), prepared);
@@ -568,9 +552,6 @@ final class BatchSqlExecutorTests {
     assertEquals(1, jdbc.executions);
     assertEquals(1, jdbc.commits);
     assertEquals(1, heartbeat.ticks());
-    // the queue drained fully, so the completion latch is already open
-    Thread.interrupted();
-    executor.awaitBatchComplete();
   }
 
   @Test
@@ -647,7 +628,7 @@ final class BatchSqlExecutorTests {
   }
 
   @Test
-  void queueSignalsWakeTheRunnerAndCompletionWakesWaiters() throws InterruptedException {
+  void queueSignalsWakeTheRunner() throws InterruptedException {
     final var jdbc = new FakeJdbc();
     final var prepared = new ArrayList<String>();
     // a long delay window: a lost or misrouted signal leaves the runner parked for 30s,
@@ -665,36 +646,15 @@ final class BatchSqlExecutorTests {
         Backoff.single(MILLISECONDS, 0)
     );
 
-    final var sizeAtRelease = new AtomicInteger(-1);
-    final var waiterFailure = new AtomicReference<Throwable>();
-    // a runner that ended holding the lock would leave the signalled waiter queued for it
-    // for good, out of an interrupt's reach: it hands its holds back and reports them
-    final var leakedHolds = new AtomicInteger();
-    final var run = new FutureTask<Void>(() -> {
-      try {
-        executor.run();
-      } finally {
-        leakedHolds.set(executor.lock.getHoldCount());
-        while (executor.lock.isHeldByCurrentThread()) {
-          executor.lock.unlock();
-        }
-      }
-    }, null);
+    final var run = new FutureTask<Void>(executor::run, null);
     final var worker = new Thread(run, "batch-sql-runner");
-    final var waiter = new Thread(() -> {
-      try {
-        executor.awaitBatchComplete();
-        sizeAtRelease.set(prepared.size());
-      } catch (final InterruptedException | RuntimeException e) {
-        waiterFailure.set(e);
-      }
-    }, "batch-complete-waiter");
     worker.start();
     try {
       // the runner parks awaiting the first item -- a timed park, since an idle
       // runner re-arms its window to keep its heartbeat ticking
       awaitTrue("runner parked on an empty queue",
-          () -> !worker.isAlive() || (executor.batchComplete && worker.getState() == Thread.State.TIMED_WAITING));
+          () -> !worker.isAlive() || worker.getState() == Thread.State.TIMED_WAITING
+      );
       assertTrue(worker.isAlive(), "the runner ended before it parked on the empty queue");
 
       // while the test holds the lock, a signalled runner can only be queued to reacquire
@@ -707,20 +667,16 @@ final class BatchSqlExecutorTests {
       } finally {
         executor.lock.unlock();
       }
-      // woken, the runner opens the batch and parks in its window for the batch to fill
+      // the signalled runner stays queued until it has the lock back, and with an item
+      // pending the only timed park it can reach from there is its batch window: read in
+      // this order, the idle park it was signalled out of cannot answer for it
       awaitTrue("the runner parked in its batch window",
-          () -> !worker.isAlive() || (!executor.batchComplete && worker.getState() == Thread.State.TIMED_WAITING));
+          () -> !worker.isAlive()
+              || (!executor.lock.hasQueuedThread(worker) && worker.getState() == Thread.State.TIMED_WAITING)
+      );
       assertTrue(worker.isAlive(), "the woken runner flushed its lone item instead of waiting in its batch window");
 
-      // a waiter arriving while the batch is open must block until completion: parked on
-      // the completion condition, so waiting yet not queued for the lock
-      waiter.start();
-      awaitTrue("the waiter parked",
-          () -> !waiter.isAlive() || (waiter.getState() == Thread.State.WAITING && !executor.lock.hasQueuedThread(waiter)));
-      assertTrue(waiter.isAlive(), () -> "the waiter left the open batch "
-          + (waiterFailure.get() == null ? "by returning" : "on " + waiterFailure.get()));
-
-      assertTrue(executor.lock.tryLock(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the parked waiter kept the lock");
+      assertTrue(executor.lock.tryLock(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the runner kept the lock in its batch window");
       try {
         // filling the batch must signal the delay window, not wait out the 30s
         executor.queue("b");
@@ -730,17 +686,12 @@ final class BatchSqlExecutorTests {
       }
 
       assertExitsCleanly(worker, run, "the signalled runner must drain its full batch and exit on the fake's interrupt");
-      assertEquals(0, leakedHolds.get(), "the runner ended holding the lock");
-      assertExits(waiter, "completion never signalled the waiter");
-      assertNull(waiterFailure.get());
-      // the waiter was only released once the batch had fully executed
-      assertEquals(2, sizeAtRelease.get());
       assertEquals(List.of("a", "b"), prepared);
       assertEquals(1, jdbc.executions);
       assertEquals(1, jdbc.commits);
-      assertFalse(executor.lock.isLocked());
+      assertFalse(executor.lock.isLocked(), "the runner ended holding the lock");
     } finally {
-      stop(jdbc, executor, worker, waiter);
+      stop(jdbc, executor, worker);
     }
   }
 
@@ -804,7 +755,8 @@ final class BatchSqlExecutorTests {
     try (final var log = LogCapture.attach(BatchSqlExecutor.class.getName())) {
       executor.run();
       assertTrue(log.messages().stream().noneMatch(m -> m.contains("Unexpected error")),
-          () -> String.join("\n", log.messages()));
+          () -> String.join("\n", log.messages())
+      );
     }
     assertEquals(List.of("a", "b", "c"), prepared);
     assertEquals(2, jdbc.executions);
@@ -888,7 +840,8 @@ final class BatchSqlExecutorTests {
       executor.run();
       log.assertLogged("Failed 2 times");
       assertTrue(log.messages().stream().noneMatch(m -> m.contains("Unexpected error")),
-          () -> String.join("\n", log.messages()));
+          () -> String.join("\n", log.messages())
+      );
     }
 
     // the batch is written exactly once after its single requeue, not a second copy of
@@ -920,7 +873,8 @@ final class BatchSqlExecutorTests {
       log.assertLogged("Failed 2 times");
       // requeueing the cleared slots would push a null into the deque and end the run
       assertTrue(log.messages().stream().noneMatch(m -> m.contains("Unexpected error")),
-          () -> String.join("\n", log.messages()));
+          () -> String.join("\n", log.messages())
+      );
     }
 
     assertEquals(List.of("a", "a"), prepared);
