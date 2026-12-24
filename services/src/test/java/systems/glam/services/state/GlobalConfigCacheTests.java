@@ -2610,6 +2610,35 @@ final class GlobalConfigCacheTests {
   }
 
   @Test
+  void accountsDeliveredWithAConfigThatInvalidatesTheCacheAreIgnored(@TempDir final Path tempDir) {
+    final var mintCache = new InMemoryMintCache();
+    final var cache = createCache(tempDir, mintCache);
+    final var rejected = accountInfo(
+        cache.globalConfigUpdate().slot() + 1, GlamAccounts.MAIN_NET.configProgram(), withFirstAssetDecimalsBumped()
+    );
+
+    cache.accept(List.of(rejected, mintAccount(USDC, 6)), Map.of(GLOBAL_CONFIG_KEY, rejected));
+
+    assertNull(cache.globalConfig());
+    assertNull(mintCache.get(USDC));
+    assertUnlocked(cache);
+  }
+
+  @Test
+  void accountsDeliveredAfterTheCacheWasInvalidatedAreIgnored(@TempDir final Path tempDir) {
+    final var mintCache = new InMemoryMintCache();
+    final var cache = createCache(tempDir, mintCache);
+    assertRejectsNineDecimalUsdc(cache);
+    assertNull(cache.globalConfig());
+
+    cache.accept(List.of(mintAccount(USDC, 6)), Map.of());
+
+    assertNull(cache.globalConfig());
+    assertNull(mintCache.get(USDC));
+    assertUnlocked(cache);
+  }
+
+  @Test
   void theInstanceInitCacheRoutesTheFetchResult(@TempDir final Path tempDir) {
     final var consumerQueues = new java.util.concurrent.atomic.AtomicInteger();
     final long newSlot;

@@ -688,6 +688,9 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
       accept(globalConfigAccountInfo);
     }
     final var assetMap = this.assetMetaMap;
+    if (assetMap == null) {
+      return;
+    }
     for (final var accountInfo : accounts) {
       if (AccountFetcher.isNull(accountInfo)) {
         continue;
