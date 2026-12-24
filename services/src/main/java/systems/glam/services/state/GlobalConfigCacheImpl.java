@@ -7,6 +7,7 @@ import software.sava.rpc.json.http.ws.SolanaRpcWebsocket;
 import systems.glam.sdk.idl.programs.glam.config.gen.types.GlobalConfig;
 import systems.glam.sdk.idl.programs.glam.config.gen.types.OracleSource;
 import systems.glam.services.LoopHeartbeat;
+import systems.glam.services.io.FileUtils;
 import systems.glam.services.mints.AssetMetaContext;
 import systems.glam.services.mints.MintCache;
 import systems.glam.services.mints.MintContext;
@@ -471,6 +472,21 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
   static Map<PublicKey, AssetMetaContext[]> createMapChecked(final long slot,
                                                              final AssetMetaContext[] assetMetaContexts,
                                                              final MintCache mintCache) {
+    for (final var assetMeta : assetMetaContexts) {
+      if (assetMeta.oracleSource() == null) {
+        logger.log(ERROR, String.format("""
+                    {
+                     "event": "GlobalConfig Unknown Oracle Source",
+                     "slot": %s,
+                     "entry": %s
+                    }
+                    """,
+                Long.toUnsignedString(slot), assetMeta.toJson()
+            )
+        );
+        return null;
+      }
+    }
     return createMapChecked(slot, assetMetaContexts, Map.of(), mintCache, Set.of());
   }
 
@@ -677,9 +693,12 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
         continue;
       }
       final var key = accountInfo.pubKey();
-      if (assetMap.containsKey(key) && mintCache.get(key) == null) {
-        final var mintContext = mintCache.setGet(MintContext.createContext(solanaAccounts, accountInfo));
-        topPriorityForMintChecked(mintContext);
+      if (assetMap.containsKey(key)) {
+        final var mintContext = mintCache.get(key);
+        topPriorityForMintChecked(mintContext == null
+            ? mintCache.setGet(MintContext.createContext(solanaAccounts, accountInfo))
+            : mintContext
+        );
       }
     }
   }
@@ -709,6 +728,12 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
         final var assetMetaContexts = AssetMetaContext.mapAssetMetas(globalConfig);
 
         final var previousAssetMetaMap = this.assetMetaMap;
+        // taken before the check, as at the start
+        final var missingMints = Arrays.stream(assetMetaContexts)
+            .map(AssetMetaContext::asset)
+            .distinct()
+            .filter(mint -> !previousAssetMetaMap.containsKey(mint) && mintCache.get(mint) == null)
+            .toList();
         final var assetMetaMap = createMapChecked(
             slot,
             previousConfigUpdate.assetMetaContexts(), previousAssetMetaMap,
@@ -726,13 +751,8 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
           this.globalConfigUpdate = new GlobalConfigUpdate(slot, assetMetaContexts, data);
           persistGlobalConfig(globalConfigFilePath, data);
 
-          final var mintsNeeded = assetMetaMap.keySet().stream().<PublicKey>mapMulti((mint, downstream) -> {
-            if (!previousAssetMetaMap.containsKey(mint) && mintCache.get(mint) == null) {
-              downstream.accept(mint);
-            }
-          }).toList();
-          if (!mintsNeeded.isEmpty()) {
-            this.accountFetcher.priorityQueueBatchable(mintsNeeded, this);
+          if (!missingMints.isEmpty()) {
+            this.accountFetcher.priorityQueueBatchable(missingMints, this);
           }
 
           this.newGlobalConfig.signalAll();
@@ -758,6 +778,25 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
     } finally {
       writeLock.unlock();
     }
+  }
+
+  static GlobalConfigUpdate readGlobalConfigFile(final Path filePath, final PublicKey globalConfigKey) {
+    try {
+      final byte[] data = FileUtils.readAccountData(filePath).data();
+      final var globalConfig = GlobalConfig.readChecked(globalConfigKey, data);
+      if (globalConfig == null) {
+        logIgnoredFile(filePath, "it holds no data", null);
+        return null;
+      }
+      return new GlobalConfigUpdate(0, AssetMetaContext.mapAssetMetas(globalConfig), data);
+    } catch (final RuntimeException e) {
+      logIgnoredFile(filePath, "it does not hold a config", e);
+      return null;
+    }
+  }
+
+  static void logIgnoredFile(final Path filePath, final String reason, final RuntimeException cause) {
+    logger.log(WARNING, String.format("Fetching the GlobalConfig, ignoring %s: %s", filePath, reason), cause);
   }
 
   static void persistGlobalConfig(final Path filePath, final byte[] data) {

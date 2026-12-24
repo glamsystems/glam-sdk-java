@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import software.sava.core.accounts.PublicKey;
 import software.sava.core.accounts.SolanaAccounts;
+import software.sava.core.encoding.ByteUtil;
 import software.sava.rpc.json.http.response.AccountInfo;
 import software.sava.rpc.json.http.response.Context;
 import software.sava.services.solana.remote.call.RpcCaller;
@@ -22,6 +23,7 @@ import systems.glam.services.tests.RecordingHeartbeat;
 import systems.glam.services.tests.ResourceUtil;
 import systems.glam.services.tests.Workers;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
@@ -29,6 +31,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicReference;
@@ -39,6 +43,7 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -67,6 +72,33 @@ final class GlobalConfigCacheTests {
 
     }
   };
+
+  private static final PublicKey USDC = PublicKey.fromBase58Encoded("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+
+  private static class InMemoryMintCache implements MintCache {
+
+    private final Map<PublicKey, MintContext> mints = new HashMap<>();
+
+    @Override
+    public MintContext get(final PublicKey mintPubkey) {
+      return mints.get(mintPubkey);
+    }
+
+    @Override
+    public MintContext setGet(final MintContext mintContext) {
+      mints.put(mintContext.mint(), mintContext);
+      return mintContext;
+    }
+
+    @Override
+    public MintContext delete(final PublicKey mintPubkey) {
+      return mints.remove(mintPubkey);
+    }
+
+    @Override
+    public void close() {
+    }
+  }
 
   private static byte[] globalConfigData;
 
@@ -919,25 +951,370 @@ final class GlobalConfigCacheTests {
     assertTrue(failure.getCause().getMessage().contains("Unexpected GlobalConfig Account"), failure.getCause().getMessage());
   }
 
-  @Test
-  void initCacheIgnoresAnEmptyPersistedFile(@TempDir final Path tempDir) {
-    final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
-    GlobalConfigCacheImpl.persistGlobalConfig(globalConfigFile, new byte[0]);
-    assertTrue(Files.exists(globalConfigFile));
+  private static MintCache usdcMintCache(final int decimals) {
+    final var mintCache = new InMemoryMintCache();
+    mintCache.setGet(MintContext.createContext(SolanaAccounts.MAIN_NET, USDC, decimals, 0));
+    return mintCache;
+  }
 
-    final var cache = (GlobalConfigCacheImpl) GlobalConfigCache.initCache(
+  private static CompletableFuture<GlobalConfigCache> start(final Path globalConfigFile,
+                                                            final MintCache mintCache,
+                                                            final RpcCaller rpcCaller,
+                                                            final List<List<PublicKey>> queued) {
+    return GlobalConfigCache.initCache(
         globalConfigFile,
         GlamAccounts.MAIN_NET.configProgram(),
         GLOBAL_CONFIG_KEY,
         SolanaAccounts.MAIN_NET,
-        NULL_MINT_CACHE,
-        rpcCaller(accountInfo(7L, GlamAccounts.MAIN_NET.configProgram(), globalConfigData)),
-        recordingFetcher(new ArrayList<>()),
+        mintCache,
+        rpcCaller,
+        recordingFetcher(queued),
         Duration.ofSeconds(1)
+    );
+  }
+
+  private static void assertRefusesToStart(final CompletableFuture<GlobalConfigCache> cacheFuture, final long slot) {
+    final var failure = assertThrows(CompletionException.class, cacheFuture::join);
+    assertInstanceOf(IllegalStateException.class, failure.getCause());
+    final var message = failure.getCause().getMessage();
+    assertTrue(message.contains(Long.toUnsignedString(slot)), message);
+  }
+
+  private static LogRecord assertWarnedOf(final Path globalConfigFile, final String reason) {
+    final var warnings = LOG_RECORDS.records.stream().filter(r -> r.getLevel() == Level.WARNING).toList();
+    assertEquals(1, warnings.size());
+    final var warning = warnings.getFirst();
+    assertTrue(warning.getMessage().contains(globalConfigFile.toString()), warning::getMessage);
+    assertTrue(warning.getMessage().contains(reason), warning::getMessage);
+    return warning;
+  }
+
+  @Test
+  void aRejectedFetchedConfigFailsTheStartAndIsNotWritten(@TempDir final Path tempDir) {
+    final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
+    final var configProgram = GlamAccounts.MAIN_NET.configProgram();
+    final var queued = new ArrayList<List<PublicKey>>();
+
+    final long slot = -7L; // slots are unsigned
+    assertRefusesToStart(start(
+            globalConfigFile, usdcMintCache(9), rpcCaller(accountInfo(slot, configProgram, globalConfigData)), queued
+        ), slot
+    );
+    assertLogged("GlobalConfig Asset Decimals Does Not Match Mint");
+    assertFalse(Files.exists(globalConfigFile), "a rejected config must not be written");
+    assertEquals(List.of(), queued);
+  }
+
+  private static byte[] withFirstOracleSource(final OracleSource oracleSource) {
+    final var globalConfig = GlobalConfig.read(globalConfigData, 0);
+    final var metas = globalConfig.assetMetas().clone();
+    final var first = metas[0];
+    metas[0] = new AssetMeta(
+        first.asset(), first.decimals(), first.oracle(),
+        oracleSource, first.maxAgeSeconds(), first.priority(), first.padding()
+    );
+    return new GlobalConfig(
+        globalConfig._address(), globalConfig.discriminator(),
+        globalConfig.admin(), globalConfig.feeAuthority(), globalConfig.referrer(),
+        globalConfig.baseFeeBps(), globalConfig.flowFeeBps(),
+        metas
+    ).write();
+  }
+
+  private static void assertFetchedInsteadOf(final Path tempDir,
+                                             final byte[] fileContents,
+                                             final MintCache mintCache,
+                                             final String reason) throws IOException {
+    final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
+    Files.write(globalConfigFile, fileContents);
+
+    final var cache = start(
+        globalConfigFile, mintCache,
+        rpcCaller(accountInfo(7L, GlamAccounts.MAIN_NET.configProgram(), globalConfigData)), new ArrayList<>()
     ).join();
 
-    // an empty file is not a config: the cache came from the fetch, not disk
-    assertEquals(7L, cache.globalConfigUpdate().slot());
+    assertEquals(7L, cache.globalConfig().slot());
+    assertEquals(6, cache.topPriorityForMint(USDC).decimals());
+    assertWarnedOf(globalConfigFile, reason);
+    assertArrayEquals(globalConfigData, FileUtils.readAccountData(globalConfigFile).data());
+  }
+
+  @Test
+  void aFileThatDisagreesWithAMintIsFetchedAgain(@TempDir final Path tempDir) throws IOException {
+    assertFetchedInsteadOf(tempDir, compress(withFirstAssetDecimalsBumped()), usdcMintCache(6), "it was rejected");
+  }
+
+  @Test
+  void aFileWithAnInvalidOracleSourceIsFetchedAgain(@TempDir final Path tempDir) throws IOException {
+    assertFetchedInsteadOf(tempDir, compress(withFirstOracleSource(OracleSource.Pyth)), NULL_MINT_CACHE, "it was rejected");
+  }
+
+  /// A source that a newer program added reads as null.
+  private static byte[] withUnknownFirstOracleSource() {
+    final byte[] unknown = globalConfigData.clone();
+    unknown[GlobalConfig.ASSET_METAS_OFFSET + Integer.BYTES + AssetMeta.ORACLE_SOURCE_OFFSET] = (byte) 200;
+    assertNull(GlobalConfig.read(unknown, 0).assetMetas()[0].oracleSource());
+    return unknown;
+  }
+
+  @Test
+  void aFileWithAnUnknownOracleSourceIsFetchedAgain(@TempDir final Path tempDir) throws IOException {
+    assertFetchedInsteadOf(tempDir, compress(withUnknownFirstOracleSource()), NULL_MINT_CACHE, "it was rejected");
+    assertLogged("GlobalConfig Unknown Oracle Source");
+  }
+
+  @Test
+  void aFetchedConfigWithAnUnknownOracleSourceFailsTheStart(@TempDir final Path tempDir) {
+    final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
+    final var queued = new ArrayList<List<PublicKey>>();
+    assertRefusesToStart(start(
+            globalConfigFile, NULL_MINT_CACHE,
+            rpcCaller(accountInfo(7_654_321L, GlamAccounts.MAIN_NET.configProgram(), withUnknownFirstOracleSource())), queued
+        ), 7_654_321L
+    );
+    assertLogged("GlobalConfig Unknown Oracle Source");
+    assertFalse(Files.exists(globalConfigFile), "a rejected config must not be written");
+    assertEquals(List.of(), queued);
+  }
+
+  @Test
+  void aFileOfAnotherAccountTypeIsFetchedAgain(@TempDir final Path tempDir) throws IOException {
+    final byte[] foreign = globalConfigData.clone();
+    foreign[0] ^= 1;
+    assertFetchedInsteadOf(tempDir, compress(foreign), NULL_MINT_CACHE, "it does not hold a config");
+  }
+
+  @Test
+  void aFileCutShortIsFetchedAgain(@TempDir final Path tempDir) throws IOException {
+    final byte[] cutShort = Arrays.copyOf(globalConfigData, globalConfigData.length / 2);
+    assertFetchedInsteadOf(tempDir, compress(cutShort), NULL_MINT_CACHE, "it does not hold a config");
+  }
+
+  @Test
+  void aFileWithAnImpossibleAssetCountIsFetchedAgain(@TempDir final Path tempDir) throws IOException {
+    final byte[] impossibleCount = globalConfigData.clone();
+    ByteUtil.putInt32LE(impossibleCount, GlobalConfig.ASSET_METAS_OFFSET, Integer.MAX_VALUE);
+    assertFetchedInsteadOf(tempDir, compress(impossibleCount), NULL_MINT_CACHE, "it does not hold a config");
+  }
+
+  @Test
+  void anEmptyFileIsFetchedAgain(@TempDir final Path tempDir) throws IOException {
+    assertFetchedInsteadOf(tempDir, compress(new byte[0]), NULL_MINT_CACHE, "it holds no data");
+  }
+
+  @Test
+  void aFileThatIsNotCompressedIsFetchedAgain(@TempDir final Path tempDir) throws IOException {
+    assertFetchedInsteadOf(tempDir, globalConfigData, NULL_MINT_CACHE, "it holds no data");
+  }
+
+  private static byte[] compress(final byte[] data) throws IOException {
+    final var out = new ByteArrayOutputStream();
+    try (final var gzip = new GZIPOutputStream(out)) {
+      gzip.write(data);
+    }
+    return out.toByteArray();
+  }
+
+  @Test
+  void aFileWhoseNameIsNotAKeyIsFetchedAgain(@TempDir final Path tempDir) {
+    final var globalConfigFile = tempDir.resolve("global_config" + FileUtils.COMPRESSED_ACCOUNT_FILE_EXTENSION);
+    GlobalConfigCacheImpl.persistGlobalConfig(globalConfigFile, globalConfigData);
+
+    final var cache = start(
+        globalConfigFile, NULL_MINT_CACHE,
+        rpcCaller(accountInfo(7L, GlamAccounts.MAIN_NET.configProgram(), globalConfigData)), new ArrayList<>()
+    ).join();
+
+    assertEquals(7L, cache.globalConfig().slot());
+    final var warning = assertWarnedOf(globalConfigFile, "it does not hold a config");
+    assertInstanceOf(IllegalArgumentException.class, warning.getThrown());
+  }
+
+  @Test
+  void aRejectedFileIsNoFallbackForARejectedFetch(@TempDir final Path tempDir) {
+    final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
+    final byte[] rejected = withFirstAssetDecimalsBumped();
+    GlobalConfigCacheImpl.persistGlobalConfig(globalConfigFile, rejected);
+    final var queued = new ArrayList<List<PublicKey>>();
+
+    assertRefusesToStart(start(
+            globalConfigFile, usdcMintCache(6),
+            rpcCaller(accountInfo(7_654_321L, GlamAccounts.MAIN_NET.configProgram(), rejected)), queued
+        ), 7_654_321L
+    );
+    assertEquals(List.of(), queued);
+  }
+
+  /// The mint cache is the only source of a mint's decimals at the start, so a mint it does not
+  /// hold is no reason to refuse the file. The mint is fetched, and its account decides.
+  @Test
+  void aFileIsServedUntilAMintTheStartCouldNotCheckDisagrees(@TempDir final Path tempDir) {
+    final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
+    GlobalConfigCacheImpl.persistGlobalConfig(globalConfigFile, withFirstAssetDecimalsBumped());
+    final var mintCache = new InMemoryMintCache();
+    final var queued = new ArrayList<List<PublicKey>>();
+
+    // no RPC caller: the file alone must do
+    final var cache = (GlobalConfigCacheImpl) start(globalConfigFile, mintCache, null, queued).join();
+    assertEquals(7, cache.topPriorityForMint(USDC).decimals());
+    assertEquals(1, queued.size());
+    assertTrue(queued.getFirst().contains(USDC));
+    assertEquals(List.of(), LOG_RECORDS.records);
+
+    assertThrows(IllegalStateException.class, () -> cache.accept(List.of(mintAccount(USDC, 6)), Map.of()));
+    assertNull(cache.globalConfig());
+    assertUnlocked(cache);
+
+    // the next start knows the mint, and refuses the file
+    final var restarted = start(
+        globalConfigFile, mintCache,
+        rpcCaller(accountInfo(7L, GlamAccounts.MAIN_NET.configProgram(), globalConfigData)), queued
+    ).join();
+    assertEquals(7L, restarted.globalConfig().slot());
+    assertEquals(6, restarted.topPriorityForMint(USDC).decimals());
+  }
+
+  /// The mint cache is shared, so another consumer may store the mint before its account arrives.
+  @Test
+  void aMintThatAnotherConsumerStoredFirstIsStillChecked(@TempDir final Path tempDir) {
+    final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
+    GlobalConfigCacheImpl.persistGlobalConfig(globalConfigFile, withFirstAssetDecimalsBumped());
+    final var mintCache = new InMemoryMintCache();
+    final var cache = (GlobalConfigCacheImpl) start(globalConfigFile, mintCache, null, new ArrayList<>()).join();
+    mintCache.setGet(MintContext.createContext(SolanaAccounts.MAIN_NET, USDC, 6, 0));
+
+    assertThrows(IllegalStateException.class, () -> cache.accept(List.of(mintAccount(USDC, 6)), Map.of()));
+    assertNull(cache.globalConfig());
+    assertUnlocked(cache);
+  }
+
+  /// Another consumer stores the mint right after it was missed for the given time.
+  private static MintCache storedAfterMisses(final MintContext mintContext, final int misses) {
+    return new InMemoryMintCache() {
+
+      private int missesLeft = misses;
+
+      @Override
+      public MintContext get(final PublicKey mintPubkey) {
+        final var stored = super.get(mintPubkey);
+        if (stored == null && mintPubkey.equals(mintContext.mint()) && --missesLeft == 0) {
+          setGet(mintContext);
+        }
+        return stored;
+      }
+    };
+  }
+
+  @Test
+  void aMintStoredWhileAFileIsLoadedIsStillChecked(@TempDir final Path tempDir) {
+    final var usdc = MintContext.createContext(SolanaAccounts.MAIN_NET, USDC, 6, 0);
+    final var fetchedConfig = accountInfo(7L, GlamAccounts.MAIN_NET.configProgram(), globalConfigData);
+    final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
+    int refused = 0;
+    int served = 0;
+    // wherever the start is when the mint is stored: past its last look, the mint stays missing
+    for (int misses = 1; misses <= 5; ++misses) {
+      GlobalConfigCacheImpl.persistGlobalConfig(globalConfigFile, withFirstAssetDecimalsBumped());
+      final var queued = new ArrayList<List<PublicKey>>();
+      final var cache = (GlobalConfigCacheImpl) start(
+          globalConfigFile, storedAfterMisses(usdc, misses), rpcCaller(fetchedConfig), queued
+      ).join();
+      if (cache.topPriorityForMint(USDC).decimals() == 6) {
+        ++refused;
+      } else {
+        ++served;
+        assertTrue(queued.getFirst().contains(USDC), "stored after miss " + misses + " and never compared");
+        assertThrows(IllegalStateException.class, () -> cache.accept(List.of(mintAccount(USDC, 6)), Map.of()));
+        assertNull(cache.globalConfig());
+      }
+    }
+    assertTrue(refused > 0 && served > 0, refused + " refused, " + served + " served");
+  }
+
+  @Test
+  void aMintStoredWhileAFetchedConfigIsCheckedIsStillChecked(@TempDir final Path tempDir) {
+    final var usdc = MintContext.createContext(SolanaAccounts.MAIN_NET, USDC, 6, 0);
+    final var fetchedConfig = accountInfo(7L, GlamAccounts.MAIN_NET.configProgram(), withFirstAssetDecimalsBumped());
+    int refused = 0;
+    int served = 0;
+    for (int misses = 1; misses <= 5; ++misses) {
+      final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir.resolve(misses + ""), GLOBAL_CONFIG_KEY);
+      final var queued = new ArrayList<List<PublicKey>>();
+      final var started = start(globalConfigFile, storedAfterMisses(usdc, misses), rpcCaller(fetchedConfig), queued);
+      final var cache = (GlobalConfigCacheImpl) started.exceptionally(_ -> null).join();
+      if (cache == null) {
+        ++refused;
+        assertRefusesToStart(started, 7L);
+      } else {
+        ++served;
+        assertTrue(queued.getFirst().contains(USDC), "stored after miss " + misses + " and never compared");
+        assertThrows(IllegalStateException.class, () -> cache.accept(List.of(mintAccount(USDC, 6)), Map.of()));
+        assertNull(cache.globalConfig());
+      }
+    }
+    assertTrue(refused > 0 && served > 0, refused + " refused, " + served + " served");
+  }
+
+  @Test
+  void aNewMintStoredWhileAnUpdateIsCheckedIsStillChecked(@TempDir final Path tempDir) {
+    final var newMint = newKey(61);
+    final var metas = GlobalConfig.read(globalConfigData, 0).assetMetas();
+    final var extended = Arrays.copyOf(metas, metas.length + 1);
+    extended[metas.length] = new AssetMeta(newMint, 5, newKey(62), OracleSource.PythLazer, 30, 0, metas[0].padding());
+    final var mintContext = MintContext.createContext(SolanaAccounts.MAIN_NET, newMint, 6, 0);
+    int refused = 0;
+    int served = 0;
+    for (int misses = 1; misses <= 5; ++misses) {
+      final var queued = new ArrayList<List<PublicKey>>();
+      final var cache = createCache(
+          tempDir, storedAfterMisses(mintContext, misses), recordingFetcher(queued), Duration.ofSeconds(30)
+      );
+      queued.clear();
+      cache.accept(accountInfo(
+          cache.globalConfigUpdate().slot() + 1, GlamAccounts.MAIN_NET.configProgram(), withAssetMetas(extended)
+      ));
+      if (cache.globalConfig() == null) {
+        ++refused;
+      } else {
+        ++served;
+        assertEquals(List.of(List.of(newMint)), queued, "stored after miss " + misses + " and never compared");
+        assertThrows(IllegalStateException.class, () -> cache.accept(List.of(mintAccount(newMint, 6)), Map.of()));
+        assertNull(cache.globalConfig());
+      }
+      assertUnlocked(cache);
+    }
+    assertTrue(refused > 0 && served > 0, refused + " refused, " + served + " served");
+  }
+
+  private static byte[] withAssetMetas(final AssetMeta... assetMetas) {
+    final var config = GlobalConfig.read(globalConfigData, 0);
+    return new GlobalConfig(
+        config._address(), config.discriminator(), config.admin(), config.feeAuthority(),
+        config.referrer(), config.baseFeeBps(), config.flowFeeBps(), assetMetas
+    ).write();
+  }
+
+  private static PublicKey newKey(final int id) {
+    final byte[] key = new byte[PublicKey.PUBLIC_KEY_LENGTH];
+    key[0] = (byte) id;
+    return PublicKey.createPubKey(key);
+  }
+
+  @Test
+  void aNewAssetWithTwoOraclesIsFetchedOnce(@TempDir final Path tempDir) {
+    final var metas = GlobalConfig.read(globalConfigData, 0).assetMetas();
+    final var newMint = newKey(81);
+    final var extended = Arrays.copyOf(metas, metas.length + 2);
+    extended[metas.length] = new AssetMeta(newMint, 5, newKey(82), OracleSource.PythLazer, 30, 0, metas[0].padding());
+    extended[metas.length + 1] = new AssetMeta(newMint, 5, newKey(83), OracleSource.PythPull, 30, 1, metas[0].padding());
+
+    final var queued = new ArrayList<List<PublicKey>>();
+    final var cache = createCache(tempDir, NULL_MINT_CACHE, recordingFetcher(queued), Duration.ofSeconds(30));
+    queued.clear();
+    cache.accept(accountInfo(
+        cache.globalConfigUpdate().slot() + 1, GlamAccounts.MAIN_NET.configProgram(), withAssetMetas(extended)
+    ));
+    assertEquals(List.of(List.of(newMint)), queued);
   }
 
   @Test
@@ -1205,29 +1582,10 @@ final class GlobalConfigCacheTests {
     assertUnlocked(matching);
     assertNotNull(matching.globalConfig());
 
-    final var mismatched = createCache(tempDir, new MintCache() {
-          @Override
-          public MintContext get(final PublicKey mintPubkey) {
-            return mintPubkey.equals(usdc)
-                ? MintContext.createContext(SolanaAccounts.MAIN_NET, usdc, 9, 0)
-                : null;
-          }
-
-          @Override
-          public MintContext setGet(final MintContext mintContext) {
-            return mintContext;
-          }
-
-          @Override
-          public MintContext delete(final PublicKey mintPubkey) {
-            return null;
-          }
-
-          @Override
-          public void close() {
-          }
-        }
-    );
+    // the mint arrives after the start, which would refuse a file that disagrees with it
+    final var mintCache = new InMemoryMintCache();
+    final var mismatched = createCache(tempDir, mintCache);
+    mintCache.setGet(MintContext.createContext(SolanaAccounts.MAIN_NET, usdc, 9, 0));
     final var called = new AtomicReference<String>();
     mismatched.subscribe(new TestGlobalConfigListener(called));
     // decimals disagreement is unrecoverable: throw and drop the cached config

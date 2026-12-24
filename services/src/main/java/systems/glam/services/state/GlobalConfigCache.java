@@ -6,7 +6,6 @@ import software.sava.rpc.json.http.ws.SolanaRpcWebsocket;
 import software.sava.services.solana.remote.call.RpcCaller;
 import systems.glam.sdk.idl.programs.glam.config.gen.types.GlobalConfig;
 import systems.glam.services.LoopHeartbeat;
-import systems.glam.services.io.FileUtils;
 import systems.glam.services.mints.AssetMetaContext;
 import systems.glam.services.mints.MintCache;
 import systems.glam.services.mints.MintContext;
@@ -18,8 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import static systems.glam.services.state.GlobalConfigCacheImpl.*;
@@ -50,6 +48,11 @@ public interface GlobalConfigCache extends Runnable {
   /// its `fetchDelay` waited out (or cut short by [#forceCacheRefresh]) -- once per delay
   /// while idle, never while the loop is parked on the write lock behind a listener that
   /// does not return. The invalidation exit does not tick; it is an exit.
+  ///
+  /// A valid config in `globalConfigFilePath` is served without an RPC call; any other file is
+  /// ignored and the config fetched. The future fails with an `IllegalStateException` when the
+  /// fetched config is rejected. A mint that `mintCache` does not hold is no reason to reject a
+  /// config: its decimals are checked when its account arrives.
   static CompletableFuture<GlobalConfigCache> initCache(final Path globalConfigFilePath,
                                                         final PublicKey configProgram,
                                                         final PublicKey globalConfigKey,
@@ -60,24 +63,26 @@ public interface GlobalConfigCache extends Runnable {
                                                         final Duration fetchDelay,
                                                         final LoopHeartbeat heartbeat) {
     if (Files.exists(globalConfigFilePath)) {
-      final byte[] data = FileUtils.readAccountData(globalConfigFilePath).data();
-      if (data.length > 0) {
-        final var globalConfig = GlobalConfig.read(globalConfigKey, data);
-        final var assetMetaContexts = AssetMetaContext.mapAssetMetas(globalConfig);
-        final var assetMetaMap = createMap(assetMetaContexts);
-        final var globalConfigUpdate = new GlobalConfigUpdate(0, assetMetaContexts, data);
-        final var cache = new GlobalConfigCacheImpl(
-            globalConfigFilePath,
-            configProgram, globalConfigKey,
-            solanaAccounts,
-            mintCache,
-            accountFetcher,
-            fetchDelay,
-            globalConfigUpdate, assetMetaMap,
-            heartbeat
-        );
-        queueMissingMints(assetMetaContexts, mintCache, accountFetcher, cache);
-        return CompletableFuture.completedFuture(cache);
+      final var globalConfigUpdate = readGlobalConfigFile(globalConfigFilePath, globalConfigKey);
+      if (globalConfigUpdate != null) {
+        final var assetMetaContexts = globalConfigUpdate.assetMetaContexts();
+        final var missingMints = missingMints(assetMetaContexts, mintCache);
+        final var assetMetaMap = createMapChecked(globalConfigUpdate.slot(), assetMetaContexts, mintCache);
+        if (assetMetaMap != null) {
+          final var cache = new GlobalConfigCacheImpl(
+              globalConfigFilePath,
+              configProgram, globalConfigKey,
+              solanaAccounts,
+              mintCache,
+              accountFetcher,
+              fetchDelay,
+              globalConfigUpdate, assetMetaMap,
+              heartbeat
+          );
+          queueMissingMints(missingMints, accountFetcher, cache);
+          return CompletableFuture.completedFuture(cache);
+        }
+        logIgnoredFile(globalConfigFilePath, "it was rejected", null);
       }
     } else {
       try {
@@ -95,7 +100,11 @@ public interface GlobalConfigCache extends Runnable {
       if (checkAccount(configProgram, accountInfo.owner(), slot, accountInfo.pubKey(), data)) {
         final var globalConfig = GlobalConfig.read(accountInfo.pubKey(), data);
         final var assetMetaContexts = AssetMetaContext.mapAssetMetas(globalConfig);
+        final var missingMints = missingMints(assetMetaContexts, mintCache);
         final var assetMetaMap = createMapChecked(slot, assetMetaContexts, mintCache);
+        if (assetMetaMap == null) {
+          throw new IllegalStateException("Rejected the GlobalConfig fetched at slot " + Long.toUnsignedString(slot) + '.');
+        }
         final var globalConfigUpdate = new GlobalConfigUpdate(
             slot, assetMetaContexts, data
         );
@@ -110,7 +119,7 @@ public interface GlobalConfigCache extends Runnable {
             globalConfigUpdate, assetMetaMap,
             heartbeat
         );
-        queueMissingMints(assetMetaContexts, mintCache, accountFetcher, cache);
+        queueMissingMints(missingMints, accountFetcher, cache);
         return cache;
       } else {
         throw new IllegalStateException("Unexpected GlobalConfig Account.");
@@ -118,39 +127,21 @@ public interface GlobalConfigCache extends Runnable {
     });
   }
 
-  private static void queueMissingMints(final AssetMetaContext[] assetMetaContexts,
-                                        final MintCache mintCache,
-                                        final AccountFetcher accountFetcher,
-                                        final GlobalConfigCacheImpl cache) {
-    final var mintsNeeded = Arrays.stream(assetMetaContexts)
+  /// Taken before the config is checked: a mint that another consumer stores after that check was
+  /// not part of it, and must still be fetched to be compared with the config.
+  private static List<PublicKey> missingMints(final AssetMetaContext[] assetMetaContexts, final MintCache mintCache) {
+    return Arrays.stream(assetMetaContexts)
         .map(AssetMetaContext::asset)
         .filter(mint -> mintCache.get(mint) == null)
         .toList();
-    if (!mintsNeeded.isEmpty()) {
-      accountFetcher.priorityQueueBatchable(mintsNeeded, cache);
-    }
   }
 
-  private static Map<PublicKey, AssetMetaContext[]> createMap(final AssetMetaContext[] assetMetaContexts) {
-    final var assetMetaMap = HashMap.<PublicKey, AssetMetaContext[]>newHashMap(assetMetaContexts.length);
-    for (final var assetMetaContext : assetMetaContexts) {
-      final var mint = assetMetaContext.asset();
-      final var entries = assetMetaMap.get(mint);
-      if (entries == null) {
-        assetMetaMap.put(mint, new AssetMetaContext[]{assetMetaContext});
-      } else {
-        final int len = entries.length;
-        final var newEntries = Arrays.copyOf(entries, len + 1);
-        newEntries[len] = assetMetaContext;
-        assetMetaMap.put(mint, newEntries);
-      }
+  private static void queueMissingMints(final List<PublicKey> missingMints,
+                                        final AccountFetcher accountFetcher,
+                                        final GlobalConfigCacheImpl cache) {
+    if (!missingMints.isEmpty()) {
+      accountFetcher.priorityQueueBatchable(missingMints, cache);
     }
-    for (final var assetMetas : assetMetaMap.values()) {
-      if (assetMetas.length > 1) {
-        Arrays.sort(assetMetas);
-      }
-    }
-    return assetMetaMap;
   }
 
   GlobalConfigUpdate globalConfig();
