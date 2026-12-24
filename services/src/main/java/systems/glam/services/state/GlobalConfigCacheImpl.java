@@ -176,15 +176,12 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
       readLock.unlock();
     }
 
-    if (this.globalConfigUpdate == null || this.assetMetaMap == null) {
-      return null;
-    }
     writeLock.lock();
     try {
-      final var globalConfigUpdate = this.globalConfigUpdate;
-      if (globalConfigUpdate == null || this.assetMetaMap == null) {
+      if (this.assetMetaMap == null) {
         return null;
       }
+      final var globalConfigUpdate = this.globalConfigUpdate;
       this.globalConfigUpdate = null;
       this.assetMetaMap = null;
       this.invalidGlobalConfig.signalAll();
@@ -236,9 +233,6 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
     }
     writeLock.lock();
     try {
-      if (forceRefresh) {
-        return;
-      }
       forceRefresh = true;
       invalidGlobalConfig.signal();
     } finally {
@@ -261,7 +255,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
           forceRefresh = false;
           for (remainingNanos = fetchDelayNanos; ; ) {
             remainingNanos = invalidGlobalConfig.awaitNanos(remainingNanos);
-            if (this.globalConfigUpdate == null || this.assetMetaMap == null) {
+            if (this.assetMetaMap == null) {
               return;
             } else if (remainingNanos <= 0 || forceRefresh) {
               break;
@@ -495,7 +489,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
                                                              final Map<PublicKey, OracleSource> previousOracleSourceMap,
                                                              final MintCache mintCache,
                                                              final Set<GlobalConfigListener> listeners) {
-    final var distinctOracleSource = HashMap.<PublicKey, AssetMetaContext>newHashMap(assetMetaContexts.length << 2);
+    final var distinctOracleSource = HashMap.<PublicKey, AssetMetaContext>newHashMap(assetMetaContexts.length);
     final var assetMetaMap = HashMap.<PublicKey, AssetMetaContext[]>newHashMap(assetMetaContexts.length);
     for (int i = 0; i < assetMetaContexts.length; ++i) {
       final var assetMeta = assetMetaContexts[i];
@@ -612,30 +606,28 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
     }
 
     for (final var assetMetas : assetMetaMap.values()) {
-      if (assetMetas.length > 1) {
-        Arrays.sort(assetMetas);
-        final var refMeta = assetMetas[0];
-        final int expectedDecimals = refMeta.decimals();
-        for (int i = 1; i < assetMetas.length; ++i) {
-          final var assetMeta = assetMetas[i];
-          if (assetMeta.decimals() != expectedDecimals) {
-            final var msg = String.format("""
-                    {
-                     "event": "Inconsistent Asset Decimals Within Config",
-                     "slot": %s,
-                     "a": %s,
-                     "b": %s
-                    }
-                    """,
-                Long.toUnsignedString(slot),
-                refMeta.toJson(), assetMeta.toJson()
-            );
-            logger.log(ERROR, msg);
-            for (final var listener : listeners) {
-              listener.onInconsistentDecimalsWithinConfig(slot, refMeta, assetMeta);
-            }
-            return null;
+      Arrays.sort(assetMetas);
+      final var refMeta = assetMetas[0];
+      final int expectedDecimals = refMeta.decimals();
+      for (int i = 1; i < assetMetas.length; ++i) {
+        final var assetMeta = assetMetas[i];
+        if (assetMeta.decimals() != expectedDecimals) {
+          final var msg = String.format("""
+                  {
+                   "event": "Inconsistent Asset Decimals Within Config",
+                   "slot": %s,
+                   "a": %s,
+                   "b": %s
+                  }
+                  """,
+              Long.toUnsignedString(slot),
+              refMeta.toJson(), assetMeta.toJson()
+          );
+          logger.log(ERROR, msg);
+          for (final var listener : listeners) {
+            listener.onInconsistentDecimalsWithinConfig(slot, refMeta, assetMeta);
           }
+          return null;
         }
       }
     }

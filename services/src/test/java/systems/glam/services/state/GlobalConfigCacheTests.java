@@ -1588,15 +1588,54 @@ final class GlobalConfigCacheTests {
     mintCache.setGet(MintContext.createContext(SolanaAccounts.MAIN_NET, usdc, 9, 0));
     final var called = new AtomicReference<String>();
     mismatched.subscribe(new TestGlobalConfigListener(called));
+    final var invalidated = new AtomicReference<GlobalConfigUpdate>();
+    mismatched.subscribe(new GlobalConfigListener() {
+                           @Override
+                           public void onInvalidDecimals(final PublicKey mint,
+                                                         final int mintDecimals,
+                                                         final AssetMetaContext assetMeta,
+                                                         final GlobalConfigUpdate globalConfigUpdate) {
+                             invalidated.set(globalConfigUpdate);
+                           }
+                         }
+    );
+    final var before = mismatched.globalConfig();
     // decimals disagreement is unrecoverable: throw and drop the cached config
     assertThrows(IllegalStateException.class, () -> mismatched.topPriorityForMintChecked(usdc));
     // the write lock is released even on the throwing path
     assertUnlocked(mismatched);
     assertEquals("onInvalidDecimals", called.get());
+    assertSame(before, invalidated.get());
     assertLogged("GlobalConfig decimals for Asset does not match Mint");
     assertNull(mismatched.globalConfig());
   }
 
+  @Test
+  void aLookupThatLosesTheInvalidationRaceIsAMiss(@TempDir final Path tempDir) throws Exception {
+    final var cache = createCache(tempDir);
+    final var called = new AtomicReference<String>();
+    cache.subscribe(new TestGlobalConfigListener(called));
+    final var mismatched = MintContext.createContext(SolanaAccounts.MAIN_NET, USDC, 9, 0);
+    final var lookup = new FutureTask<>(() -> cache.topPriorityForMintChecked(mismatched));
+    final var worker = new Thread(lookup, "global-config-lookup");
+    final var readLock = cache.lock.readLock();
+    readLock.lock();
+    try {
+      worker.start();
+      awaitTrue("the lookup waits to invalidate or is done", () -> cache.lock.hasQueuedThread(worker) || lookup.isDone());
+      assertFalse(lookup.isDone(), "the lookup must wait for the write lock");
+      cache.globalConfigUpdate = null;
+      cache.assetMetaMap = null;
+    } finally {
+      readLock.unlock();
+    }
+    Workers.joinWithin(worker, "the lookup must return once the lock is free");
+
+    assertNull(lookup.get());
+    assertNull(called.get(), "an invalidation is reported once, by whoever made it");
+    assertEquals(List.of(), LOG_RECORDS.records);
+    assertUnlocked(cache);
+  }
 
   private static AssetMetaContext[] contexts(final GlobalConfig config, final AssetMeta[] metas) {
     return AssetMetaContext.mapAssetMetas(new GlobalConfig(
@@ -2359,6 +2398,26 @@ final class GlobalConfigCacheTests {
       runner.interrupt();
       runner.join(Workers.FIXTURE_DEADLINE_MILLIS);
     }
+  }
+
+  /// `accept` holds the lock while its listeners run: whoever asks for a refresh that is already
+  /// pending must not wait for them.
+  @Test
+  void aRefreshThatIsAlreadyPendingIsAskedForWithoutTheLock(@TempDir final Path tempDir) throws Exception {
+    final var cache = createCache(tempDir);
+    cache.forceCacheRefresh();
+    final var worker = new Thread(cache::forceCacheRefresh, "global-config-refresh");
+    final var writeLock = cache.lock.writeLock();
+    writeLock.lock();
+    try {
+      worker.start();
+      awaitTrue("the request returned or waits for the lock", () -> !worker.isAlive() || cache.lock.hasQueuedThread(worker));
+      assertFalse(cache.lock.hasQueuedThread(worker), "a pending refresh must not be waited for");
+    } finally {
+      writeLock.unlock();
+      Workers.joinWithin(worker, "the request must return once the lock is free");
+    }
+    assertUnlocked(cache);
   }
 
   @Test
