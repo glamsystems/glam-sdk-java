@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -246,33 +247,6 @@ final class AccountFetcherTests {
         pubKey, new Context(slot, null), false, 0, SolanaAccounts.MAIN_NET.systemProgram(),
         BigInteger.ZERO, 0, data
     );
-  }
-
-  /// A caller's list for queueBatchable that fails the second request for the same empty
-  /// chunk. A chunk loop that a mutant left without its exit asks for that chunk on every
-  /// pass, on the caller's thread and through no other call a test could end it by. The
-  /// first request is served: a loop may look at the empty tail once and return.
-  private static List<PublicKey> refusingRepeatedEmptyChunks(final List<PublicKey> keys) {
-    final var emptyChunks = new HashSet<Integer>();
-    return new AbstractList<>() {
-      @Override
-      public PublicKey get(final int index) {
-        return keys.get(index);
-      }
-
-      @Override
-      public int size() {
-        return keys.size();
-      }
-
-      @Override
-      public List<PublicKey> subList(final int fromIndex, final int toIndex) {
-        if (fromIndex == toIndex && !emptyChunks.add(fromIndex)) {
-          throw new AssertionError("queueBatchable cut the empty chunk at " + fromIndex + " twice");
-        }
-        return keys.subList(fromIndex, toIndex);
-      }
-    };
   }
 
   private static class RecordingConsumer implements AccountConsumer {
@@ -678,7 +652,7 @@ final class AccountFetcherTests {
 
     final var fetcher = createFetcher(rpc, Set.of());
     final var consumer = new RecordingConsumer();
-    fetcher.queueBatchable(refusingRepeatedEmptyChunks(keys), consumer);
+    fetcher.queueBatchable(keys, consumer);
     fetcher.run();
 
     assertEquals(3, rpc.calls.size());
@@ -738,7 +712,7 @@ final class AccountFetcherTests {
     final var consumer = new RecordingConsumer();
     assertThrows(IllegalStateException.class, () -> fetcher.queue(tooMany, consumer));
     // batchable overloads are the escape hatch and must not throw
-    assertDoesNotThrow(() -> fetcher.queueBatchable(refusingRepeatedEmptyChunks(tooMany), consumer));
+    assertDoesNotThrow(() -> fetcher.queueBatchable(tooMany, consumer));
   }
 
   /// An oversized drop must release the unique-pending claim: without the release the
@@ -1288,6 +1262,13 @@ final class AccountFetcherTests {
       assertThrows(NullPointerException.class, () -> fetcher.queueUnique(keys, consumer));
       assertThrows(NullPointerException.class, () -> fetcher.queue(keys));
     }
+    // past the keys of a first request
+    final var longList = new ArrayList<PublicKey>();
+    for (int i = 0; i < 150; ++i) {
+      longList.add(i == 120 ? null : key(100 + i));
+    }
+    assertThrows(NullPointerException.class, () -> fetcher.queueBatchable(longList, consumer));
+    assertThrows(NullPointerException.class, () -> fetcher.priorityQueueBatchable(longList, consumer));
 
     // no claim was taken, and nothing refused is in the way
     fetcher.queueUnique(List.of(requested), consumer);
@@ -2244,7 +2225,7 @@ final class AccountFetcherTests {
     final int max = SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS;
     final int total = (2 * max) + (max / 2);
     final var keys = keyRange(10, total);
-    fetcher.queueBatchable(refusingRepeatedEmptyChunks(keys), new RecordingConsumer());
+    fetcher.queueBatchable(keys, new RecordingConsumer());
 
     // one batch per chunk, in list order: two full requests, then the remainder
     assertEquals(Set.copyOf(keys.subList(0, max)), Set.copyOf(fetcher.createBatch()));
@@ -2253,6 +2234,66 @@ final class AccountFetcherTests {
     fetcher.clearBatch();
     assertEquals(Set.copyOf(keys.subList(2 * max, total)), Set.copyOf(fetcher.createBatch()));
     assertEquals(3, fetcher.currentBatchSize());
+    assertFalse(fetcher.lock.isLocked());
+  }
+
+  /// Growing, shrinking and replacing keys: none of them reaches a long list once it is queued.
+  @Test
+  void directALongBatchableListIsServedAsItWasQueued() {
+    final int max = SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS;
+    final var always = key(90);
+    final var neighbor = key(91);
+    final var keys = keyRange(1_000, max + 1);
+    final var changes = new LinkedHashMap<String, Consumer<List<PublicKey>>>();
+    changes.put("grown", list -> list.add(key(2_000)));
+    changes.put("cleared", List::clear);
+    changes.put("replaced", list -> list.replaceAll(_ -> key(2_000)));
+    for (final boolean priority : new boolean[]{false, true}) {
+      changes.forEach((change, mutation) -> {
+            final var fixture = change + (priority ? " priority" : "");
+            final var rpc = new RecordingRpc();
+            final var fetcher = createDirectFetcher(rpc, Set.of(always));
+            final var consumer = new RecordingConsumer();
+            final var callersList = new ArrayList<>(keys);
+            if (priority) {
+              fetcher.priorityQueueBatchable(callersList, consumer);
+            } else {
+              fetcher.queueBatchable(callersList, consumer);
+            }
+            mutation.accept(callersList);
+            fetcher.queue(List.of(neighbor));
+
+            final var fullChunk = Set.copyOf(keys.subList(0, max));
+            final var remainder = Set.of(always, neighbor, keys.getLast());
+            // each priority chunk goes ahead of the one before it
+            final var expected = priority ? List.of(remainder, fullChunk) : List.of(fullChunk, remainder);
+            for (final var request : expected) {
+              assertEquals(request, Set.copyOf(fetcher.createBatch()), fixture);
+              fetcher.clearBatch();
+            }
+            assertEquals(3, fetcher.currentBatchSize(), fixture);
+            assertFalse(consumer.exceeded, fixture);
+            assertFalse(fetcher.lock.isLocked(), fixture);
+          }
+      );
+    }
+  }
+
+  /// A list that fits one request stays the caller's own until it is fetched, as with every
+  /// other queueing method.
+  @Test
+  void directAFullBatchableListThatGrewIsDroppedAndReported() {
+    final var rpc = new RecordingRpc();
+    final var always = key(90);
+    final var fetcher = createDirectFetcher(rpc, Set.of(always));
+    final var consumer = new RecordingConsumer();
+    final var callersList = new ArrayList<>(keyRange(1_000, SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS));
+    fetcher.queueBatchable(callersList, consumer);
+    callersList.add(key(2_000));
+
+    assertEquals(List.of(always), fetcher.createBatch());
+    assertTrue(consumer.exceeded);
+    assertEquals(0, fetcher.currentBatchSize());
     assertFalse(fetcher.lock.isLocked());
   }
 

@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Gatherers;
 
 import static java.lang.System.Logger.Level.ERROR;
 import static java.lang.System.Logger.Level.WARNING;
@@ -178,17 +179,11 @@ final class AccountFetcherImpl implements AccountFetcher {
   }
 
   private void queueBatchable(final boolean priority, final List<PublicKey> accounts, final AccountConsumer callback) {
-    final int numAccounts = accounts.size();
-    if (numAccounts > SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS) {
-      for (int from = 0, to = SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS; ; ) {
-        final var batch = accounts.subList(from, to);
-        queue(priority, batch, callback);
-        if (to >= numAccounts) {
-          return;
-        }
-        from = to;
-        to = Math.min(to + SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS, numAccounts);
-      }
+    if (accounts.size() > SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS) {
+      // Copied as a whole first: a null key is refused before any part of the list is queued.
+      List.copyOf(accounts).stream()
+          .gather(Gatherers.windowFixed(SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS))
+          .forEach(batch -> queue(priority, batch, callback));
     } else {
       queue(priority, accounts, callback);
     }
