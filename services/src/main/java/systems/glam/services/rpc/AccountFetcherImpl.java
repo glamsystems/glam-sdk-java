@@ -449,10 +449,10 @@ final class AccountFetcherImpl implements AccountFetcher {
               } finally {
                 lock.unlock();
               }
-            } else if (accountBatch instanceof UniqueAccountBatchRecord(_, final AccountConsumer accountConsumer)) {
-              pendingUniqueConsumers.remove(accountConsumer);
-              dispatch(accountConsumer, accounts, accountsMap);
             } else {
+              if (accountBatch instanceof UniqueAccountBatchRecord(_, final AccountConsumer accountConsumer)) {
+                pendingUniqueConsumers.remove(accountConsumer);
+              }
               dispatch(accountBatch, accounts, accountsMap);
             }
           }
