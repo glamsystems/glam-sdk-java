@@ -85,6 +85,7 @@ final class MintContextTests {
     expected[35] = (byte) 200;
     expected[36] = 1;
 
+    assertEquals(34, context.l());
     assertEquals(34, context.write(data, offset));
     assertArrayEquals(expected, data);
   }

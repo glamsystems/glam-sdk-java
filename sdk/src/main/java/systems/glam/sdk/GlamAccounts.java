@@ -226,8 +226,4 @@ public interface GlamAccounts {
   PublicKey stakePoolIntegrationProgram();
 
   AccountMeta readStakePoolIntegrationAuthority();
-
-  static void main() {
-    System.out.println(MAIN_NET_STAGING.integrationAuthorities().size());
-  }
 }

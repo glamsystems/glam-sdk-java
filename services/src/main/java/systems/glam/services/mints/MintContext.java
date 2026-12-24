@@ -9,10 +9,6 @@ import software.sava.idl.clients.core.gen.SerDe;
 import software.sava.idl.clients.spl.associated_token.gen.AssociatedTokenPDAs;
 import software.sava.rpc.json.http.response.AccountInfo;
 
-import java.math.BigDecimal;
-
-import static java.math.RoundingMode.DOWN;
-
 public record MintContext(AccountMeta readMintMeta,
                           int decimals,
                           int tokenProgramId,
@@ -80,10 +76,6 @@ public record MintContext(AccountMeta readMintMeta,
 
   public PublicKey tokenProgram() {
     return readTokenProgram.publicKey();
-  }
-
-  public long setScale(final BigDecimal amount) {
-    return amount.setScale(decimals, DOWN).longValue();
   }
 
   public PublicKey ata(final PublicKey associatedTokenProgram, final PublicKey owner) {
