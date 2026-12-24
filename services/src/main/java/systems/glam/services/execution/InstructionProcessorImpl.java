@@ -195,9 +195,9 @@ public record InstructionProcessorImpl(TransactionProcessor transactionProcessor
                        "program": "%s",
                        "data": "%s",
                        "numAccounts": %d,
-                       "accounts": ["%s"],
+                       "accounts": ["%s"]
                       }""",
-                  ix.programId(),
+                  ix.programId().publicKey().toBase58(),
                   Base64.getEncoder().encodeToString(ix.copyData()),
                   accounts.size(),
                   accounts.stream()

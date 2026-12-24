@@ -57,6 +57,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.logging.Level;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static software.sava.rpc.json.http.request.Commitment.FINALIZED;
@@ -627,8 +629,20 @@ final class InstructionProcessorTests {
       // a failure the call ends on: logged at ERROR, as every fatal page is
       log.assertLogged(Level.SEVERE, "\"numAccounts\": 70");
     }
-    assertTrue(thrown.getMessage().contains("Instruction Exceeds Account Limit"), thrown.getMessage());
-    assertTrue(thrown.getMessage().contains("\"numAccounts\": 70"), thrown.getMessage());
+    // compared whole: every field is JSON, the program by its address, and nothing trails the last one
+    assertEquals("""
+            {
+             "event": "Instruction Exceeds Account Limit",
+             "program": "%s",
+             "data": "AQ==",
+             "numAccounts": 70,
+             "accounts": ["%s"]
+            }""".formatted(
+            key(1).toBase58(),
+            IntStream.range(100, 170).mapToObj(id -> key(id).toBase58()).collect(Collectors.joining("\",\""))
+        ),
+        thrown.getMessage()
+    );
     assertEquals(List.of(thrown.getMessage()), notify.messages, "the page is the refusal itself");
     assertTrue(service.batchSizes.isEmpty(), "nothing may be sent");
   }
