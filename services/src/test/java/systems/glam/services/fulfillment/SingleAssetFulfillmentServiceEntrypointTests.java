@@ -23,15 +23,20 @@ import systems.glam.services.tests.RpcCallers;
 import systems.glam.services.tests.UnsentTransactions;
 import systems.glam.services.tests.Workers;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.net.http.HttpClient;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
@@ -540,6 +545,132 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
       log.assertLogged(Level.SEVERE,
           "The fulfillment service failed, exiting for a supervisor to restart the process: " + failure
       );
+    }
+  }
+
+  /// What a launch did: the statuses it exited with and, as they stood at that exit, the log and
+  /// whether the executor every service runs on had been closed.
+  private static final class Launch implements AutoCloseable {
+
+    final LogCapture log = LogCapture.attach(LOGGER_NAME);
+    final ExecutorService taskExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    final List<Integer> exits = new ArrayList<>();
+    final List<String> loggedAtExit = new ArrayList<>();
+    boolean closedAtExit;
+
+    void run(final boolean dryRun,
+             final Supplier<HttpClient> httpClientFactory,
+             final SingleAssetFulfillmentServiceEntrypoint.ServiceFactory serviceFactory) {
+      SingleAssetFulfillmentServiceEntrypoint.launch(dryRun, taskExecutor, httpClientFactory, serviceFactory, status -> {
+            exits.add(status);
+            loggedAtExit.addAll(log.messages());
+            closedAtExit = taskExecutor.isShutdown();
+          }
+      );
+      // System.exit would not have returned; past the stand-in only the closes are left
+      assertTrue(taskExecutor.isShutdown(), "the executor is closed on every path");
+    }
+
+    void run(final SingleAssetFulfillmentServiceEntrypoint.ServiceFactory serviceFactory) {
+      run(false, HttpClient::newHttpClient, serviceFactory);
+    }
+
+    @Override
+    public void close() {
+      log.close();
+    }
+  }
+
+  /// A refusal to start has logged and paged itself, so the launch only exits, non-zero for a
+  /// supervisor to restart the process, and before a close that might wait on what is still running.
+  @Test
+  void aServiceThatRefusesToStartExitsNonZero() {
+    try (final var launch = new Launch()) {
+      final var httpClient = HttpClient.newHttpClient();
+      launch.run(false, () -> httpClient, (taskExecutor, serviceHttpClient, wsHttpClient, dryRun) -> {
+            assertSame(launch.taskExecutor, taskExecutor);
+            assertSame(httpClient, serviceHttpClient);
+            assertNotSame(httpClient, wsHttpClient);
+            assertFalse(dryRun);
+            return null;
+          }
+      );
+      assertEquals(List.of(1), launch.exits);
+      assertFalse(launch.closedAtExit);
+      assertEquals(List.of(), launch.log.messages());
+    }
+  }
+
+  @Test
+  void aDryRunIsAnnouncedAndHandedToTheService() {
+    try (final var launch = new Launch()) {
+      final var dryRuns = new ArrayList<Boolean>();
+      launch.run(true, HttpClient::newHttpClient, (_, _, _, dryRun) -> {
+            dryRuns.add(dryRun);
+            return null;
+          }
+      );
+      assertEquals(List.of(true), dryRuns);
+      launch.log.assertLogged(Level.WARNING, "DRY RUN ENABLED");
+      assertEquals(List.of(1), launch.exits);
+    }
+  }
+
+  @Test
+  void aServiceThatFailsIsLoggedAndExitsNonZero() throws InterruptedException {
+    final var fulfillmentServiceRan = new CountDownLatch(1);
+    final var webSocketManager = (WebSocketManager) Proxy.newProxyInstance(
+        WebSocketManager.class.getClassLoader(),
+        new Class<?>[]{WebSocketManager.class},
+        (_, method, _) -> {
+          if (method.getName().equals("checkConnection")) {
+            throw new IllegalStateException("the stub connection check failed");
+          }
+          return null;
+        }
+    );
+    try (final var launch = new Launch()) {
+      launch.run((_, _, _, _) -> new SingleAssetFulfillmentServiceEntrypoint(
+          webSocketManager,
+          epochInfoService(() -> {
+          }),
+          txMonitorService(() -> {
+          }),
+          fulfillmentService(fulfillmentServiceRan::countDown)
+      ));
+      assertTrue(fulfillmentServiceRan.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the service was never run");
+      assertEquals(List.of(1), launch.exits);
+      assertFalse(launch.closedAtExit);
+      assertEquals(List.of("Unexpected service failure."), launch.loggedAtExit);
+      launch.log.assertLogged(Level.SEVERE, "Unexpected service failure.");
+    }
+  }
+
+  @Test
+  void anInterruptDuringStartupIsAQuietShutdown() {
+    try (final var launch = new Launch()) {
+      launch.run((_, _, _, _) -> {
+        throw new InterruptedException("a shutdown");
+      });
+      assertEquals(List.of(), launch.exits);
+      assertEquals(List.of(), launch.log.messages());
+    }
+  }
+
+  @Test
+  void aResourceThatCannotBeBuiltIsLoggedAndExitsNonZero() {
+    try (final var launch = new Launch()) {
+      launch.run(
+          false,
+          () -> {
+            throw new UncheckedIOException(new IOException("a TLS misconfiguration"));
+          },
+          (_, _, _, _) -> fail("nothing can be started without the client")
+      );
+      assertEquals(List.of(1), launch.exits);
+      assertTrue(launch.closedAtExit);
+      assertEquals(List.of("Unexpected service failure."), launch.loggedAtExit);
+      launch.log.assertLogged(Level.SEVERE, "Unexpected service failure.");
     }
   }
 }

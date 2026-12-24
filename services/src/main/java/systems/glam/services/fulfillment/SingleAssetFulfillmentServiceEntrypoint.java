@@ -27,6 +27,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
+import java.util.function.Supplier;
 
 import static java.lang.System.Logger.Level.*;
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -62,12 +64,31 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
         : InstructionService.createService(rpcCaller, transactionProcessor, splClient, epochInfoService, txMonitorService);
   }
 
+  @FunctionalInterface
+  interface ServiceFactory {
+
+    SingleAssetFulfillmentServiceEntrypoint createService(final ExecutorService taskExecutor,
+                                                          final HttpClient httpClient,
+                                                          final HttpClient wsHttpClient,
+                                                          final boolean dryRun) throws InterruptedException;
+  }
+
   static void main() {
-    if (DRY_RUN) {
+    final var taskExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    final var httpClientBuilder = HttpClient.newBuilder().executor(taskExecutor);
+    launch(DRY_RUN, taskExecutor, httpClientBuilder::build, SingleAssetFulfillmentServiceEntrypoint::createService, System::exit);
+  }
+
+  static void launch(final boolean dryRun,
+                     final ExecutorService taskExecutor,
+                     final Supplier<HttpClient> httpClientFactory,
+                     final ServiceFactory serviceFactory,
+                     final IntConsumer exit) {
+    if (dryRun) {
       logger.log(WARNING, "DRY RUN ENABLED");
     }
-    try (final var taskExecutor = Executors.newVirtualThreadPerTaskExecutor();
-         final var httpClient = HttpClient.newBuilder().executor(taskExecutor).build();
+    try (taskExecutor;
+         final var httpClient = httpClientFactory.get();
          final var wsHttpClient = HttpClient.newHttpClient()) {
       // Every end of the service exits from inside this block, before any close runs: a close
       // waits on what its resource still holds, the executor on every task it runs (a courteous
@@ -76,7 +97,7 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
       // interrupt during startup returns instead, quietly, through the closes; a resource
       // initializer that throws is caught below, after the closes of what was built.
       try {
-        final var service = createService(taskExecutor, httpClient, wsHttpClient);
+        final var service = serviceFactory.createService(taskExecutor, httpClient, wsHttpClient, dryRun);
         if (service != null) {
           service.run();
         }
@@ -91,22 +112,30 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
       // without the fulfill permission), and any other failure is logged just above: every one
       // of them exits non-zero, for a supervisor to restart the process, until the account
       // exists, the permission is granted or the failure is fixed.
-      System.exit(1);
+      exit.accept(1);
     } catch (final Throwable e) {
       // A resource initializer threw, before anything was started (HttpClient.Builder.build wraps
       // a TLS misconfiguration as an UncheckedIOException): the closes of what was built ran at
       // once, since nothing held them, and the failure is recorded and exits like any other.
       // Nothing else arrives here: every path through the block above exits or returns.
       logger.log(ERROR, "Unexpected service failure.", e);
-      System.exit(1);
+      exit.accept(1);
     }
   }
 
   private static SingleAssetFulfillmentServiceEntrypoint createService(final ExecutorService taskExecutor,
                                                                        final HttpClient httpClient,
-                                                                       final HttpClient wsHttpClient) throws InterruptedException {
+                                                                       final HttpClient wsHttpClient,
+                                                                       final boolean dryRun) throws InterruptedException {
     final var configPath = ServiceConfigUtil.configFilePath(SingleAssetFulfillmentServiceEntrypoint.class);
     final var serviceConfig = FulfillmentServiceConfig.loadConfig(configPath, taskExecutor, httpClient);
+    return createService(serviceConfig, taskExecutor, wsHttpClient, dryRun);
+  }
+
+  static SingleAssetFulfillmentServiceEntrypoint createService(final FulfillmentServiceConfig serviceConfig,
+                                                               final ExecutorService taskExecutor,
+                                                               final HttpClient wsHttpClient,
+                                                               final boolean dryRun) throws InterruptedException {
     final var delegateServiceConfig = serviceConfig.delegateServiceConfig();
 
     final var signingService = delegateServiceConfig.signingServiceConfig().signingService();
@@ -215,7 +244,7 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
 
     final var splClient = glamAccountClient.splClient();
     final var instructionService = instructionService(
-        DRY_RUN,
+        dryRun,
         rpcCaller,
         transactionProcessor,
         splClient,
@@ -260,9 +289,6 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
     return new SingleAssetFulfillmentServiceEntrypoint(webSocketManager, epochInfoService, txMonitorService, fulfillmentService);
   }
 
-  // package-private so tests can drive the gate directly (same precedent as the package-private
-  // locks), with the notify client its refusals page through; createService has no seam for a
-  // stub client and hands in the configuration's
   static boolean validateDelegatePermissions(final Map<PublicKey, ProtocolPermissions> requiredPermissions,
                                              final PublicKey delegateKey,
                                              final StateAccountClient stateAccountClient,
