@@ -5,6 +5,7 @@ import software.sava.core.accounts.PublicKey;
 import systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.*;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 public class StagingStateAccountClientImpl extends BaseStateAccountClient {
@@ -13,12 +14,12 @@ public class StagingStateAccountClientImpl extends BaseStateAccountClient {
   private final Map<PublicKey, IntegrationAcl> integrationAclMap;
   private final NotifyAndSettle notifyAndSettle;
 
-  public StagingStateAccountClientImpl(final StateAccount stateAccount,
-                                       final GlamAccountClient accountClient,
-                                       final ProgramDerivedAddress escrowAccount,
-                                       final Map<PublicKey, IntegrationAcl> integrationAclMap,
-                                       final Map<PublicKey, Map<PublicKey, Map<Protocol, ProtocolPermissions>>> delegatePermissions) {
-    super(accountClient, stateAccount.name(), escrowAccount, delegatePermissions);
+  StagingStateAccountClientImpl(final StateAccount stateAccount,
+                                final GlamAccountClient accountClient,
+                                final ProgramDerivedAddress escrowAccount,
+                                final Map<PublicKey, IntegrationAcl> integrationAclMap,
+                                final List<DelegateEntry> delegateEntries) {
+    super(accountClient, stateAccount.name(), escrowAccount, stateAccount.owner(), delegateEntries);
     this.stateAccount = stateAccount;
     this.integrationAclMap = integrationAclMap;
     this.notifyAndSettle = Arrays.stream(stateAccount.params()).flatMap(Arrays::stream).<NotifyAndSettle>mapMulti((engineField, downstream) -> {

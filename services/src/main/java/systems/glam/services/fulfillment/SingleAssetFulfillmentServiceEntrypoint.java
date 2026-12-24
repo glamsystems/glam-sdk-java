@@ -1,6 +1,7 @@
 package systems.glam.services.fulfillment;
 
 import software.sava.core.accounts.PublicKey;
+import software.sava.core.accounts.sysvar.Clock;
 import software.sava.rpc.json.http.response.AccountInfo;
 import software.sava.rpc.json.http.ws.SolanaRpcWebsocket;
 import software.sava.services.core.config.ServiceConfigUtil;
@@ -125,6 +126,9 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
     initAccountsNeeded.add(stateAccountKey);
     final var mintKey = vaultAccounts.mintPDA().publicKey();
     initAccountsNeeded.add(mintKey);
+    final var solanaAccounts = delegateServiceConfig.solanaAccounts();
+    final var clockKey = solanaAccounts.clockSysVar();
+    initAccountsNeeded.add(clockKey);
 
     final var accountsNeededList = List.copyOf(initAccountsNeeded);
     final var accountsNeededFuture = rpcCaller.courteousCall(
@@ -143,7 +147,6 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
       }
     }
 
-    final var solanaAccounts = delegateServiceConfig.solanaAccounts();
     final var glamAccountClient = GlamAccountClient.createClient(solanaAccounts, vaultAccounts);
     final var notifyClient = delegateServiceConfig.notifyClient();
     final var glamAccountInfo = accountsNeededMap.get(stateAccountKey);
@@ -157,7 +160,8 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
       refuse(String.format("The account at %s is not a Glam state account: %s", stateAccountKey, Pages.summarize(notAStateAccount)), notifyClient);
       return null;
     }
-    if (!validateDelegatePermissions(requiredPermissions, serviceKey, stateAccountClient, notifyClient)) {
+    final var clock = Clock.read(clockKey, accountsNeededMap.get(clockKey).data());
+    if (!validateDelegatePermissions(requiredPermissions, serviceKey, stateAccountClient, clock, notifyClient)) {
       return null;
     }
     final var mintAccountInfo = accountsNeededMap.get(mintKey);
@@ -242,12 +246,13 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
   static boolean validateDelegatePermissions(final Map<PublicKey, ProtocolPermissions> requiredPermissions,
                                              final PublicKey delegateKey,
                                              final StateAccountClient stateAccountClient,
+                                             final Clock clock,
                                              final NotifyClient notifyClient) {
     if (stateAccountClient == null) {
       refuse("Glam account does not exist, exiting.", notifyClient);
       return false;
-    } else if (!stateAccountClient.delegateHasPermissions(delegateKey, requiredPermissions)) {
-      refuse(String.format("Service key %s does not have the required permissions.", delegateKey), notifyClient);
+    } else if (!stateAccountClient.hasPermissions(delegateKey, requiredPermissions, clock)) {
+      refuse(String.format("Service key %s holds no unexpired grant of the required permissions.", delegateKey), notifyClient);
       return false;
     } else {
       return true;

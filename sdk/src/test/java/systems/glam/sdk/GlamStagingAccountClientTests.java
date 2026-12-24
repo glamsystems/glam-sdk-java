@@ -3,6 +3,7 @@ package systems.glam.sdk;
 import org.junit.jupiter.api.Test;
 import software.sava.core.accounts.PublicKey;
 import software.sava.core.accounts.SolanaAccounts;
+import software.sava.core.accounts.sysvar.Clock;
 import software.sava.core.tx.Instruction;
 import software.sava.rpc.json.http.response.AccountInfo;
 import software.sava.rpc.json.http.response.Context;
@@ -36,6 +37,12 @@ final class GlamStagingAccountClientTests {
   private static final PublicKey FEE_PAYER = fromBase58Encoded("F1oQY1jbdiJyxxeeuMBF2NsUckboyWo6TSXNqzJbrhxs");
   private static final PublicKey STATE_KEY = fromBase58Encoded("3H7XbyVaYusyzQCncfRSBx3zgvfmjGG7wrr3ARtXF1o7");
   private static final GlamAccounts STAGING = GlamAccounts.MAIN_NET_STAGING;
+  private static final long NOW = 1_650_000_000L;
+  private static final Clock CLOCK = clock(NOW);
+
+  private static Clock clock(final long unixTimestamp) {
+    return new Clock(SOLANA_ACCOUNTS.clockSysVar(), 130_000_000L, NOW - 100_000L, 300L, 301L, unixTimestamp);
+  }
 
   private static PublicKey key(final int id) {
     final byte[] bytes = new byte[PublicKey.PUBLIC_KEY_LENGTH];
@@ -283,25 +290,20 @@ final class GlamStagingAccountClientTests {
     // skipped, while grants for supported programs on the SAME delegate hold
     final var delegate = fromBase58Encoded("HVDx4ijqYDMZF8dM4yFQrQG8cqwkC6LZZ4WgwYa3eLge");
     final var driftProgram = fromBase58Encoded("gstgdpMFXKobURsFtStdaMLRSuwdmDUsrndov7kyu9h");
-    assertTrue(stateClient.delegateHasPermissions(
-        delegate, Map.of(STAGING.splIntegrationProgram(), Protocol.TOKEN.permissions(1L))
+    assertTrue(stateClient.hasPermissions(
+        delegate, Map.of(STAGING.splIntegrationProgram(), Protocol.TOKEN.permissions(1L)), CLOCK
     ));
-    assertFalse(stateClient.delegateHasPermissions(
-        delegate, Map.of(driftProgram, Protocol.TOKEN.permissions(1L))
+    assertFalse(stateClient.hasPermissions(
+        delegate, Map.of(driftProgram, Protocol.TOKEN.permissions(1L)), CLOCK
     ));
 
     // the other delegate holds a single mint-program grant
     final var mintDelegate = fromBase58Encoded("ema1yjj7rwZ64kx6G4z4MVMi8ARqzQgKTN894QjzzsB");
-    assertTrue(stateClient.delegateHasPermissions(
-        mintDelegate, Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(32L))
+    assertTrue(stateClient.hasPermissions(
+        mintDelegate, Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(32L)), CLOCK
     ));
-    assertFalse(stateClient.delegateHasPermissions(
-        mintDelegate, Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(64L))
-    ));
-
-    assertTrue(GlamAccountClient.isDelegated(
-        systems.glam.sdk.idl.programs.glam.protocol.gen.types.StateAccount.read(STATE_KEY, stateData),
-        mintDelegate
+    assertFalse(stateClient.hasPermissions(
+        mintDelegate, Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(64L)), CLOCK
     ));
   }
 
@@ -310,7 +312,13 @@ final class GlamStagingAccountClientTests {
   }
 
   private static DelegateAcl delegateAcl(final PublicKey delegate, final IntegrationPermissions... permissions) {
-    return new DelegateAcl(delegate, permissions, 0L);
+    return delegateAcl(delegate, 0L, permissions);
+  }
+
+  private static DelegateAcl delegateAcl(final PublicKey delegate,
+                                         final long expiresAt,
+                                         final IntegrationPermissions... permissions) {
+    return new DelegateAcl(delegate, permissions, expiresAt);
   }
 
   private static IntegrationPermissions mintGrant(final long permission) {
@@ -415,31 +423,70 @@ final class GlamStagingAccountClientTests {
     );
 
     for (final var delegate : List.of(protocolTwice, delegateTwice)) {
-      assertTrue(client.delegateHasPermissions(delegate, Map.of(mintProgram, Protocol.MINT.permissions(32L))));
-      assertTrue(client.delegateHasPermissions(delegate, Map.of(mintProgram, Protocol.MINT.permissions(4L))));
-      assertFalse(client.delegateHasPermissions(delegate, Map.of(mintProgram, Protocol.MINT.permissions(64L))));
+      assertTrue(client.hasPermissions(delegate, Map.of(mintProgram, Protocol.MINT.permissions(32L)), CLOCK));
+      assertTrue(client.hasPermissions(delegate, Map.of(mintProgram, Protocol.MINT.permissions(4L)), CLOCK));
+      assertFalse(client.hasPermissions(delegate, Map.of(mintProgram, Protocol.MINT.permissions(64L)), CLOCK));
     }
-    assertTrue(client.delegateHasPermissions(programTwice, Map.of(kaminoProgram, Protocol.KAMINO_LENDING.permissions(8L))));
-    assertTrue(client.delegateHasPermissions(programTwice, Map.of(kaminoProgram, Protocol.KAMINO_VAULTS.permissions(2L))));
-    assertFalse(client.delegateHasPermissions(programTwice, Map.of(kaminoProgram, Protocol.KAMINO_VAULTS.permissions(8L))));
+    assertTrue(client.hasPermissions(programTwice, Map.of(kaminoProgram, Protocol.KAMINO_LENDING.permissions(8L)), CLOCK));
+    assertTrue(client.hasPermissions(programTwice, Map.of(kaminoProgram, Protocol.KAMINO_VAULTS.permissions(2L)), CLOCK));
+    assertFalse(client.hasPermissions(programTwice, Map.of(kaminoProgram, Protocol.KAMINO_VAULTS.permissions(8L)), CLOCK));
   }
 
   @Test
-  void anEntryThatCanExpireIsNotCombinedWithOthers() {
-    final var expiring = new DelegateAcl(key(1), new IntegrationPermissions[]{mintGrant(32L)}, 1L);
-    final var lasting = delegateAcl(key(1), mintGrant(4L));
+  void aDelegateHoldsNothingOnceItsEntryExpires() {
     final var fulfill = Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(32L));
-    final var others = Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(4L, 8L));
+    for (final long expiresAt : new long[]{NOW, NOW - 1, -5L}) {
+      final var client = createStateAccountClient(new IntegrationAcl[0], delegateAcl(key(1), expiresAt, mintGrant(32L)));
+      assertFalse(client.hasPermissions(key(1), fulfill, CLOCK), () -> "expires at " + expiresAt);
+      assertFalse(client.hasPermissions(key(1), Map.of(), CLOCK), () -> "expires at " + expiresAt);
+    }
+    for (final long expiresAt : new long[]{NOW + 1, 0L, Long.MAX_VALUE}) {
+      final var client = createStateAccountClient(new IntegrationAcl[0], delegateAcl(key(1), expiresAt, mintGrant(32L)));
+      assertTrue(client.hasPermissions(key(1), fulfill, CLOCK), () -> "expires at " + expiresAt);
+      assertTrue(client.hasPermissions(key(1), Map.of(), CLOCK), () -> "expires at " + expiresAt);
+    }
+  }
 
-    final var lastingLast = createStateAccountClient(new IntegrationAcl[0], lasting, expiring, delegateAcl(key(1), mintGrant(8L)));
-    assertFalse(lastingLast.delegateHasPermissions(key(1), fulfill));
-    assertTrue(lastingLast.delegateHasPermissions(key(1), others));
+  @Test
+  void aDelegateListedTwiceLosesOnlyWhatTheExpiredEntryGranted() {
+    final var mintProgram = STAGING.mintProgram();
+    final var expiring = delegateAcl(key(1), NOW, mintGrant(32L));
+    final var lasting = delegateAcl(key(1), mintGrant(4L));
+    final var both = Map.of(mintProgram, Protocol.MINT.permissions(4L, 32L));
+    for (final var client : List.of(
+        createStateAccountClient(new IntegrationAcl[0], expiring, lasting),
+        createStateAccountClient(new IntegrationAcl[0], lasting, expiring)
+    )) {
+      assertTrue(client.hasPermissions(key(1), both, clock(NOW - 1)));
 
-    final var expiringLast = createStateAccountClient(new IntegrationAcl[0], lasting, expiring);
-    assertTrue(expiringLast.delegateHasPermissions(key(1), fulfill));
-    assertFalse(expiringLast.delegateHasPermissions(
-        key(1), Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(4L))
-    ));
+      assertFalse(client.hasPermissions(key(1), both, CLOCK));
+      assertFalse(client.hasPermissions(key(1), Map.of(mintProgram, Protocol.MINT.permissions(32L)), CLOCK));
+      assertTrue(client.hasPermissions(key(1), Map.of(mintProgram, Protocol.MINT.permissions(4L)), CLOCK));
+    }
+  }
+
+  @Test
+  void theStateOwnerHoldsEveryPermission() {
+    final var state = realStateAccount();
+    final var client = createStateAccountClient(new IntegrationAcl[0], delegateAcl(state.owner(), NOW - 1, mintGrant(4L)));
+    final var fulfill = Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(32L));
+    assertTrue(client.hasPermissions(state.owner(), fulfill, CLOCK));
+    assertTrue(client.hasPermissions(state.owner(), Map.of(), CLOCK));
+    for (final var stranger : List.of(state.vault(), key(1))) {
+      assertFalse(client.hasPermissions(stranger, fulfill, CLOCK));
+      assertFalse(client.hasPermissions(stranger, Map.of(), CLOCK));
+    }
+  }
+
+  @Test
+  void aDelegateWhoseGrantsCannotBeReadIsStillADelegate() {
+    final var unknownProtocol = new ProtocolPermissions(Protocol.MINT.protocolBitFlag() << 1, 32L);
+    final var client = createStateAccountClient(new IntegrationAcl[0], delegateAcl(
+            key(1), new IntegrationPermissions(STAGING.mintProgram(), new ProtocolPermissions[]{unknownProtocol})
+        )
+    );
+    assertTrue(client.hasPermissions(key(1), Map.of(), CLOCK));
+    assertFalse(client.hasPermissions(key(1), Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(32L)), CLOCK));
   }
 
   @Test

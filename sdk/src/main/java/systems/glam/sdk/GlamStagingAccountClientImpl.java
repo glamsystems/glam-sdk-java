@@ -21,15 +21,11 @@ import systems.glam.sdk.idl.programs.glam.staging.registered_positions.gen.ExtRp
 import systems.glam.sdk.idl.programs.glam.staging.registered_positions.gen.ExtRpiProgram;
 import systems.glam.sdk.idl.programs.glam.staging.spl.gen.ExtSplProgram;
 
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.OptionalLong;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-
-import static systems.glam.sdk.BaseStateAccountClient.addPermissions;
-import static systems.glam.sdk.BaseStateAccountClient.entryPermissions;
 
 final class GlamStagingAccountClientImpl extends GlamAccountClientImpl implements GlamStagingAccountClient {
 
@@ -58,13 +54,8 @@ final class GlamStagingAccountClientImpl extends GlamAccountClientImpl implement
             (a, b) -> new IntegrationAcl(a.integrationProgram(), a.protocolsBitmask() | b.protocolsBitmask(), a.protocolPolicies())
         ));
 
-    final var delegateAcls = stateAccount.delegateAcls();
-    final var delegatePermissions = HashMap.<PublicKey, Map<PublicKey, Map<Protocol, ProtocolPermissions>>>newHashMap(delegateAcls.length);
-    final var lastingPermissions = HashMap.<PublicKey, Map<PublicKey, Map<Protocol, ProtocolPermissions>>>newHashMap(delegateAcls.length);
-    for (final var delegateAcl : delegateAcls) {
-      final var permissionsMap = entryPermissions(
-          delegatePermissions, lastingPermissions, delegateAcl.pubkey(), delegateAcl.expiresAt()
-      );
+    final var delegateEntries = Arrays.stream(stateAccount.delegateAcls()).map(delegateAcl -> {
+      final var grants = new ArrayList<DelegateEntry.Grant>();
       for (final var permission : delegateAcl.integrationPermissions()) {
         final var integrationProgram = permission.integrationProgram();
         for (final var protocolPermission : permission.protocolPermissions()) {
@@ -72,18 +63,19 @@ final class GlamStagingAccountClientImpl extends GlamAccountClientImpl implement
           final long permissionMask = protocolPermission.permissionsBitmask();
           final var adaptedPermissions = adaptPermissions(integrationProgram, protocolBitFlag, permissionMask);
           if (adaptedPermissions != null) {
-            addPermissions(permissionsMap, integrationProgram, adaptedPermissions);
+            grants.add(new DelegateEntry.Grant(integrationProgram, adaptedPermissions));
           }
         }
       }
-    }
+      return new DelegateEntry(delegateAcl.pubkey(), delegateAcl.expiresAt(), grants);
+    }).toList();
 
     return new StagingStateAccountClientImpl(
         stateAccount,
         this,
         escrowAccount,
         integrationAclMap,
-        delegatePermissions
+        delegateEntries
     );
   }
 

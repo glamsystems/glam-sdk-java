@@ -7,7 +7,6 @@ import software.sava.core.tx.Instruction;
 import software.sava.idl.clients.spl.SPLAccountClient;
 import software.sava.idl.clients.spl.SPLClient;
 import software.sava.rpc.json.http.response.AccountInfo;
-import systems.glam.sdk.idl.programs.glam.protocol.gen.types.StateAccount;
 import systems.glam.sdk.idl.programs.glam.protocol.gen.types.StateModel;
 
 import java.util.OptionalLong;
@@ -37,15 +36,6 @@ public interface GlamAccountClient extends SPLAccountClient {
 
   static GlamAccountClient createClient(final PublicKey feePayer, final PublicKey glamStateKey) {
     return createClient(SolanaAccounts.MAIN_NET, GlamAccounts.MAIN_NET, feePayer, glamStateKey);
-  }
-
-  static boolean isDelegated(final StateAccount glamAccount, final PublicKey delegate) {
-    for (final var delegateAcl : glamAccount.delegateAcls()) {
-      if (delegate.equals(delegateAcl.pubkey())) {
-        return true;
-      }
-    }
-    return false;
   }
 
   GlamEnv glamEnv();

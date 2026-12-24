@@ -2,6 +2,8 @@ package systems.glam.services.fulfillment;
 
 import org.junit.jupiter.api.Test;
 import software.sava.core.accounts.PublicKey;
+import software.sava.core.accounts.SolanaAccounts;
+import software.sava.core.accounts.sysvar.Clock;
 import software.sava.rpc.json.http.ws.SolanaRpcWebsocket;
 import software.sava.services.core.net.http.NotifyClient;
 import software.sava.services.solana.epoch.EpochInfoService;
@@ -44,18 +46,22 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
       PublicKey.fromBase58Encoded("9fkan2jCsS7Xq3fLqgxgZT5pDCbj2MhQ5MAoEKSHrcAT");
   private static final PublicKey DELEGATE =
       PublicKey.fromBase58Encoded("EMou4Rxje9ddgFubx92Grg3doP2vvKrxJiGdyiv6jxQY");
+  private static final PublicKey OWNER =
+      PublicKey.fromBase58Encoded("yuru1ARL4bcmSFpufUCdCrF4joamZRui9CawdgE4ZCW");
+  private static final long NOW = 1_650_000_000L;
 
   private static StateAccountClient stateClient(
       final DelegateAcl... delegateAcls) {
     final var name = Arrays.copyOf(
         "Fulfill".getBytes(US_ASCII),
-        StateAccount.NAME_LEN);
+        StateAccount.NAME_LEN
+    );
     final var stateAccount = new StateAccount(
         STATE_KEY,
         StateAccount.DISCRIMINATOR,
         AccountType.TokenizedVault,
         true,
-        DELEGATE, DELEGATE,
+        DELEGATE, OWNER,
         new byte[StateAccount.PORTFOLIO_MANAGER_NAME_LEN],
         new CreatedModel(new byte[8], FEE_PAYER, 1_650_000_000L),
         DELEGATE, 9, 0,
@@ -72,6 +78,21 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
     return StateAccountClient.createClient(stateAccount, FEE_PAYER);
   }
 
+  private static DelegateAcl fulfillGrant(final long expiresAt) {
+    return new DelegateAcl(
+        DELEGATE,
+        new IntegrationPermissions[]{
+            new IntegrationPermissions(
+                GlamAccounts.MAIN_NET.mintIntegrationProgram(),
+                new ProtocolPermissions[]{
+                    new ProtocolPermissions(Protocol.MINT.protocolBitFlag(), GlamMintConstants.PROTO_MINT_PERM_FULFILL)
+                }
+            )
+        },
+        expiresAt
+    );
+  }
+
   /// The permission gate is what stands between a misconfigured delegate and
   /// a fulfillment run loop that fails on every transaction: misses must be
   /// reported, not just refused. Logged, and paged too, since main exits on
@@ -82,6 +103,7 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
     final var mintProgram = GlamAccounts.MAIN_NET.mintIntegrationProgram();
     final long fulfill = GlamMintConstants.PROTO_MINT_PERM_FULFILL;
     final var required = Map.of(mintProgram, Protocol.MINT.permissions(fulfill));
+    final var clock = new Clock(SolanaAccounts.MAIN_NET.clockSysVar(), 130_000_000L, NOW - 100_000L, 300L, 301L, NOW);
 
     final var pages = new ArrayList<String>();
     final NotifyClient notifyClient = msg -> {
@@ -93,7 +115,7 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
     final var loggerName = SingleAssetFulfillmentServiceEntrypoint.class.getName();
     // a missing state account is fatal and says so, in the log and in a page awaited before the exit
     try (final var log = LogCapture.attach(loggerName)) {
-      assertFalse(SingleAssetFulfillmentServiceEntrypoint.validateDelegatePermissions(required, DELEGATE, null, notifyClient));
+      assertFalse(SingleAssetFulfillmentServiceEntrypoint.validateDelegatePermissions(required, DELEGATE, null, clock, notifyClient));
       // the refusal is an ERROR record of its own, not only the text of the page's delivery record
       assertTrue(log.messages().contains("Glam account does not exist, exiting."), () -> log.messages().toString());
       log.assertLogged(Level.SEVERE, "Glam account does not exist");
@@ -102,37 +124,28 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
     assertEquals(List.of("Glam account does not exist, exiting."), pages);
     pages.clear();
 
-    // a delegate without the fulfill grant is refused and named, in the log and in the page
-    final var ungranted = stateClient(new DelegateAcl(
-        DELEGATE,
-        new IntegrationPermissions[0],
-        Long.MAX_VALUE
-    ));
-    try (final var log = LogCapture.attach(loggerName)) {
-      assertFalse(SingleAssetFulfillmentServiceEntrypoint.validateDelegatePermissions(required, DELEGATE, ungranted, notifyClient));
-      assertTrue(log.messages().contains("Service key " + DELEGATE + " does not have the required permissions."), () -> log.messages().toString());
-      log.assertLogged(Level.SEVERE, DELEGATE + " does not have the required permissions");
-      log.assertLogged(Level.SEVERE, "The page may not have been delivered: Service key " + DELEGATE + " does not have the required permissions.");
+    // a delegate without the fulfill grant, or whose grant expires right now, is refused and
+    // named, in the log and in the page
+    final var refusal = "Service key " + DELEGATE + " holds no unexpired grant of the required permissions.";
+    for (final var refused : List.of(
+        new DelegateAcl(DELEGATE, new IntegrationPermissions[0], Long.MAX_VALUE),
+        fulfillGrant(NOW)
+    )) {
+      final var client = stateClient(refused);
+      try (final var log = LogCapture.attach(loggerName)) {
+        assertFalse(SingleAssetFulfillmentServiceEntrypoint.validateDelegatePermissions(required, DELEGATE, client, clock, notifyClient));
+        assertTrue(log.messages().contains(refusal), () -> log.messages().toString());
+        log.assertLogged(Level.SEVERE, refusal);
+        log.assertLogged(Level.SEVERE, "The page may not have been delivered: " + refusal);
+      }
+      assertEquals(List.of(refusal), pages);
+      pages.clear();
     }
-    assertEquals(List.of("Service key " + DELEGATE + " does not have the required permissions."), pages);
-    pages.clear();
 
-    // the granted delegate passes without noise, and without a page
-    final var granted = stateClient(new DelegateAcl(
-        DELEGATE,
-        new IntegrationPermissions[]{
-            new IntegrationPermissions(
-                mintProgram,
-                new ProtocolPermissions[]{
-                    new ProtocolPermissions(
-                        Protocol.MINT.protocolBitFlag(), fulfill)
-                }
-            )
-        },
-        Long.MAX_VALUE
-    ));
+    // a granted delegate, and the state owner without an entry, pass without noise or a page
     try (final var log = LogCapture.attach(loggerName)) {
-      assertTrue(SingleAssetFulfillmentServiceEntrypoint.validateDelegatePermissions(required, DELEGATE, granted, notifyClient));
+      assertTrue(SingleAssetFulfillmentServiceEntrypoint.validateDelegatePermissions(required, DELEGATE, stateClient(fulfillGrant(NOW + 1)), clock, notifyClient));
+      assertTrue(SingleAssetFulfillmentServiceEntrypoint.validateDelegatePermissions(required, OWNER, stateClient(), clock, notifyClient));
       assertTrue(log.messages().isEmpty(), () -> log.messages().toString());
     }
     assertTrue(pages.isEmpty(), pages::toString);
@@ -230,11 +243,13 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
   /// Returns once the monitor loop parks in its pacing wait, the timed wait on the fulfillment
   /// worker's future. run() takes no timed wait before it, so the runner's first TIMED_WAITING is
   /// that wait itself.
-  private static void awaitPacingWait(final Thread runner, final AtomicInteger connectionChecks) throws InterruptedException {
+  private static void awaitPacingWait(final Thread runner,
+                                      final AtomicInteger connectionChecks) throws InterruptedException {
     final long deadline = System.nanoTime() + MILLISECONDS.toNanos(Workers.FIXTURE_DEADLINE_MILLIS);
     while (runner.getState() != Thread.State.TIMED_WAITING) {
       assertTrue(runner.isAlive(),
-          () -> "the monitor loop ended without pausing, after " + connectionChecks.get() + " connection checks");
+          () -> "the monitor loop ended without pausing, after " + connectionChecks.get() + " connection checks"
+      );
       assertTrue(System.nanoTime() < deadline, "the monitor loop never paused between connection checks");
       //noinspection BusyWait
       Thread.sleep(1L);
@@ -280,11 +295,14 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
       runner.start();
       try {
         assertTrue(epochServiceRan.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
-            "the epoch service was never executed");
+            "the epoch service was never executed"
+        );
         assertTrue(monitorRan.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
-            "the transaction monitor was never started on the entrypoint's executor");
+            "the transaction monitor was never started on the entrypoint's executor"
+        );
         assertTrue(fulfillmentServiceRan.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
-            "the fulfillment service was never executed");
+            "the fulfillment service was never executed"
+        );
 
         // the loop paces itself: one connection check, then its wait on the live worker. Without
         // the check it parks having checked nothing; without the wait it spins into the budget
@@ -296,7 +314,8 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
         // the runner has terminated, so its finally has run: it closed the websocket manager on
         // its own thread, and interrupted the worker on the pool's, which it does not await
         assertTrue(fulfillmentServiceInterrupted.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
-            "an interrupt of run() must interrupt the fulfillment worker too");
+            "an interrupt of run() must interrupt the fulfillment worker too"
+        );
         assertEquals(0L, closed.getCount(), "the websocket manager was not closed on exit");
         // the interrupt ended the first pause, so no second check ever ran
         assertEquals(1, connectionChecks.get(), "the interrupt must end the loop inside its first pause");
@@ -337,9 +356,11 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
       // the runner has terminated, so its finally has run: it closed the websocket manager on its
       // own thread, and interrupted the loops on the pool's, which it does not await
       assertTrue(epochServiceInterrupted.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
-          "the epoch service must be interrupted once the fulfillment service has ended");
+          "the epoch service must be interrupted once the fulfillment service has ended"
+      );
       assertTrue(monitorInterrupted.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
-          "the transaction monitor must be interrupted once the fulfillment service has ended");
+          "the transaction monitor must be interrupted once the fulfillment service has ended"
+      );
       assertEquals(0L, closed.getCount(), "the websocket manager was not closed on exit");
     } finally {
       runner.interrupt();
@@ -358,7 +379,8 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
       runUntilTheFulfillmentServiceEnds(fulfillmentService(() -> {
       }));
       log.assertLogged(Level.SEVERE,
-          "The fulfillment service has ended, exiting for a supervisor to restart the process; the worker's own record names what ended it.");
+          "The fulfillment service has ended, exiting for a supervisor to restart the process; the worker's own record names what ended it."
+      );
     }
   }
 
@@ -413,15 +435,18 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
       runner.start();
       try {
         assertTrue(epochServiceRunning.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
-            "the epoch service was never executed");
+            "the epoch service was never executed"
+        );
         // nothing interrupts the runner before this join, and nothing ends the epoch loop
         Workers.joinWithin(runner, "run() must return once the fulfillment service has ended, without awaiting a loop that swallowed its interrupt");
         assertNull(escaped.get(), "run() must return, not throw, once the fulfillment service has ended");
         assertTrue(epochServiceSwallowed.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
-            "run() must still interrupt the epoch service on its way out");
+            "run() must still interrupt the epoch service on its way out"
+        );
         assertEquals(1L, epochServiceEnded.getCount(), "the epoch loop must still be running after run() returned");
         assertTrue(monitorInterrupted.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
-            "the transaction monitor must be interrupted once the fulfillment service has ended");
+            "the transaction monitor must be interrupted once the fulfillment service has ended"
+        );
         assertEquals(0L, closed.getCount(), "the websocket manager was not closed on exit");
         log.assertLogged(Level.SEVERE, "The fulfillment service has ended, exiting for a supervisor to restart the process");
       } finally {
@@ -448,7 +473,8 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
         throw failure;
       }));
       log.assertLogged(Level.SEVERE,
-          "The fulfillment service failed, exiting for a supervisor to restart the process: " + failure);
+          "The fulfillment service failed, exiting for a supervisor to restart the process: " + failure
+      );
     }
   }
 }
