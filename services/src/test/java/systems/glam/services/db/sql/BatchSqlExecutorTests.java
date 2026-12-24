@@ -35,7 +35,8 @@ import static org.junit.jupiter.api.Assertions.*;
 /// counts, and the fake fails a runner that spins through it (`FakeJdbc.CALL_BUDGET`).
 ///
 /// The tests that need the runner parked, or that send it through the fill/wait block
-/// with work pending (`runToExit`), run it on a thread of its own instead.
+/// with work pending and no interrupt raised (`runToExit`), run it on a thread of its own
+/// instead.
 /// Every wait there is bounded by the fixture deadline, so a mutant fails an assertion
 /// well inside the mutation watchdog's budget, and every thread they start is ended by
 /// `stop` in a finally.
@@ -613,6 +614,34 @@ final class BatchSqlExecutorTests {
     assertEquals(List.of("a"), prepared);
     assertEquals(1, jdbc.executions);
     assertEquals(1, jdbc.commits);
+  }
+
+  @Test
+  void aZeroDelayFlushesWhatIsQueuedBeforeAPendingInterruptEndsTheRun() {
+    final var jdbc = new FakeJdbc();
+    // only the interrupt raised below may end the run
+    jdbc.interruptOnExecution = Integer.MAX_VALUE;
+    final var prepared = new ArrayList<String>();
+    final var heartbeat = boundedHeartbeat(1);
+    final var executor = createExecutor(jdbc, 2, prepared, Duration.ZERO, heartbeat);
+    executor.queue("a");
+
+    Thread.currentThread().interrupt();
+    try {
+      executor.run();
+    } finally {
+      // a run that never waited leaves the interrupt raised for the next test
+      Thread.interrupted();
+    }
+
+    // a zero delay has no batch window to wait in, so the interrupt is first read at the
+    // idle wait, after the item is committed: a wait of zero would have read it and dropped
+    // the item
+    assertEquals(List.of("a"), prepared);
+    assertEquals(1, jdbc.executions);
+    assertEquals(1, jdbc.commits);
+    assertEquals(1, heartbeat.ticks());
+    assertFalse(executor.lock.isLocked());
   }
 
   /// Polls for progress no synchronous reader exposes -- another thread reaching its
