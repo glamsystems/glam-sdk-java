@@ -1,9 +1,15 @@
 package systems.glam.services.fulfillment.config;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import systems.comodal.jsoniter.JsonIterator;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.http.HttpClient;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.util.Properties;
 import java.util.concurrent.Executors;
 
@@ -55,6 +61,30 @@ final class FulfillmentServiceConfigTests {
           "endpoint": "%s"
         }
         """.formatted(RPC_ENDPOINT, WS_ENDPOINT);
+  }
+
+  @Test
+  void aConfigFileIsLoaded(@TempDir final Path tempDir) throws IOException {
+    // both values away from the parser's defaults
+    final var file = Files.writeString(tempDir.resolve("fulfillment.json"), """
+        {
+          "softRedeem": false,
+          "maxTransactionRetries": 7
+        }
+        """
+    );
+    try (final var executor = Executors.newVirtualThreadPerTaskExecutor();
+         final var httpClient = HttpClient.newHttpClient()) {
+      final var config = FulfillmentServiceConfig.loadConfig(file, executor, httpClient);
+      assertFalse(config.softRedeem());
+      assertEquals(7, config.delegateServiceConfig().maxTransactionRetries());
+
+      final var missing = tempDir.resolve("missing.json");
+      final var error = assertThrows(
+          UncheckedIOException.class, () -> FulfillmentServiceConfig.loadConfig(missing, executor, httpClient)
+      );
+      assertInstanceOf(NoSuchFileException.class, error.getCause());
+    }
   }
 
   @Test

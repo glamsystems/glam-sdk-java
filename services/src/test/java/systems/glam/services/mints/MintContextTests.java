@@ -4,6 +4,9 @@ import org.junit.jupiter.api.Test;
 import software.sava.core.accounts.PublicKey;
 import software.sava.core.accounts.SolanaAccounts;
 
+import java.util.Arrays;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
@@ -32,7 +35,8 @@ final class MintContextTests {
     final var legacyMint = mint(7);
     final var legacy = MintContext.createContext(SOLANA, legacyMint, 6, SOLANA.tokenProgram());
     assertEquals(SOLANA.readTokenProgram(), legacy.readTokenProgram(),
-        "a legacy Token mint must carry the legacy program meta");
+        "a legacy Token mint must carry the legacy program meta"
+    );
     assertEquals(
         MintContext.createContext(SOLANA, legacyMint, 6, legacy.tokenProgramId()),
         legacy,
@@ -42,7 +46,8 @@ final class MintContextTests {
     final var mint2022 = mint(9);
     final var token2022 = MintContext.createContext(SOLANA, mint2022, 9, SOLANA.token2022Program());
     assertEquals(SOLANA.readToken2022Program(), token2022.readTokenProgram(),
-        "a Token-2022 mint must carry the Token-2022 program meta");
+        "a Token-2022 mint must carry the Token-2022 program meta"
+    );
     assertEquals(
         MintContext.createContext(SOLANA, mint2022, 9, token2022.tokenProgramId()),
         token2022,
@@ -66,5 +71,21 @@ final class MintContextTests {
         MintContext.createContext(SOLANA, mint(11), 0, context.tokenProgramId()),
         context
     );
+  }
+
+  @Test
+  void writeReportsTheBytesItLaysDown() {
+    // more decimals than a signed byte holds
+    final var context = MintContext.createContext(SOLANA, mint(7), 200, SOLANA.token2022Program());
+    final int offset = 3;
+    final byte[] expected = new byte[offset + 34 + 2];
+    Arrays.fill(expected, (byte) 0x55);
+    final byte[] data = expected.clone();
+    System.arraycopy(mint(7).toByteArray(), 0, expected, offset, PublicKey.PUBLIC_KEY_LENGTH);
+    expected[35] = (byte) 200;
+    expected[36] = 1;
+
+    assertEquals(34, context.write(data, offset));
+    assertArrayEquals(expected, data);
   }
 }

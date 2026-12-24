@@ -8,6 +8,7 @@ import systems.glam.sdk.GlamAccounts;
 import systems.glam.sdk.GlamEnv;
 import systems.glam.sdk.idl.programs.glam.protocol.gen.types.AccountType;
 import systems.glam.sdk.idl.programs.glam.protocol.gen.types.DelegateAcl;
+import systems.glam.sdk.idl.programs.glam.protocol.gen.types.IntegrationAcl;
 import systems.glam.sdk.idl.programs.glam.protocol.gen.types.StateAccount;
 
 import java.math.BigInteger;
@@ -441,6 +442,38 @@ final class MinGlamStateAccountTests {
         STATE_ACCOUNT_KEY, new Context(slot, null), false, 0,
         GlamAccounts.MAIN_NET.protocolProgram(), BigInteger.ZERO, 0, data
     );
+  }
+
+  @Test
+  void aParsedAccountReportsItsEnabledFlag() {
+    final byte[] data = fixtureData();
+    assertTrue(StateAccount.read(STATE_ACCOUNT_KEY, data).enabled(), "fixture should be enabled");
+    final var enabled = MinGlamStateAccount.createRecord(accountInfo(100L, data));
+    assertFalse(enabled.disabled());
+    assertFalse(MinGlamStateAccount.deserialize(GlamEnv.PRODUCTION, enabled.serialize()).disabled());
+
+    data[StateAccount.ENABLED_OFFSET] = 0;
+    assertFalse(StateAccount.read(STATE_ACCOUNT_KEY, data).enabled());
+    final var disabled = MinGlamStateAccount.createRecord(accountInfo(100L, data));
+    assertTrue(disabled.disabled());
+    assertTrue(MinGlamStateAccount.deserialize(GlamEnv.PRODUCTION, disabled.serialize()).disabled());
+  }
+
+  /// Equality and hashing read the integrations in order, so the order on chain must not show.
+  @Test
+  void theParseSortsTheIntegrationAcls() {
+    final byte[] data = fixtureData();
+    final var onChain = Arrays.stream(StateAccount.read(STATE_ACCOUNT_KEY, data).integrationAcls())
+        .map(IntegrationAcl::integrationProgram)
+        .toArray(PublicKey[]::new);
+    final var sorted = onChain.clone();
+    Arrays.sort(sorted);
+    assertFalse(Arrays.equals(sorted, onChain), "the fixture's integrations must need sorting");
+
+    final var parsed = Arrays.stream(MinGlamStateAccount.createRecord(accountInfo(100L, data)).protocolIntegrations())
+        .map(ProtocolIntegration::integrationProgram)
+        .toArray(PublicKey[]::new);
+    assertArrayEquals(sorted, parsed);
   }
 
   /// An update reparses a changed external-positions section and must hand it back sorted, as

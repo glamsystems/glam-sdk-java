@@ -10,6 +10,8 @@ import systems.glam.sdk.idl.programs.glam.kamino.gen.ExtKaminoPDAs;
 import systems.glam.sdk.idl.programs.glam.mint.gen.GlamMintPDAs;
 import systems.glam.sdk.idl.programs.glam.spl.gen.ExtSplPDAs;
 
+import java.util.Set;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static software.sava.core.accounts.PublicKey.fromBase58Encoded;
 
@@ -89,6 +91,30 @@ final class GlamAccountsTests {
     assertNull(accounts.readPhoenixIntegrationAuthority());
     assertEquals(invokedSystem, accounts.invokedStakePoolIntegrationProgram());
     assertNull(accounts.readStakePoolIntegrationAuthority());
+  }
+
+  private static GlamAccountsBuilder requiredPrograms() {
+    return GlamAccountsBuilder.builder()
+        .protocolProgram(PROTOCOL_PROGRAM)
+        .configProgram(CONFIG_PROGRAM)
+        .mintProgram(MINT_PROGRAM)
+        .policyProgram(POLICY_PROGRAM);
+  }
+
+  private static void assertNoBridgeIntegration(final GlamAccounts accounts) {
+    assertEquals(SolanaAccounts.MAIN_NET.invokedSystemProgram(), accounts.invokedBridgeIntegrationProgram());
+    assertNull(accounts.readBridgeIntegrationAuthority());
+    assertEquals(Set.of(MINT_PROGRAM), accounts.integrationAuthorities().keySet());
+  }
+
+  @Test
+  void aNullIntegrationProgramStringIsAnAbsentIntegration() {
+    assertNoBridgeIntegration(requiredPrograms().bridgeIntegrationProgram((String) null).create());
+  }
+
+  @Test
+  void aNullIntegrationProgramKeyIsAnAbsentIntegration() {
+    assertNoBridgeIntegration(requiredPrograms().bridgeIntegrationProgram((PublicKey) null).create());
   }
 
   @Test

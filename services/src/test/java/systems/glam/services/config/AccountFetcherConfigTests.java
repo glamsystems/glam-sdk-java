@@ -51,6 +51,14 @@ class AccountFetcherConfigTests {
   }
 
   @Test
+  void anUnknownFieldIsAnError() {
+    // a boolean, which the reactive field would take without complaint
+    final var ji = JsonIterator.parse("{\"reactiv\": true}");
+    final var error = assertThrows(IllegalStateException.class, () -> AccountFetcherConfig.parseConfig(ji));
+    assertTrue(error.getMessage().endsWith(" reactiv"), error.getMessage());
+  }
+
+  @Test
   void testParsePropertiesConfig() {
     final var properties = new Properties();
     properties.setProperty("fetchDelay", "PT10S");

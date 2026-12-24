@@ -432,6 +432,30 @@ final class StakePoolCacheTests {
   }
 
   @Test
+  void aDeliveryThatLosesTheRaceAppendsNothing(@TempDir final Path tempDir) throws Exception {
+    final var multi = POOLS.stakePoolProgram();
+    final var mint = key(50);
+    final var winner = StakePoolContext.createContext(multi, key(51), mint);
+    // the other delivery installs its context after this one has found none
+    final var contexts = new ConcurrentHashMap<PublicKey, StakePoolContext>() {
+      @Override
+      public StakePoolContext putIfAbsent(final PublicKey key, final StakePoolContext context) {
+        super.putIfAbsent(mint, winner);
+        return super.putIfAbsent(key, context);
+      }
+    };
+    final var filePath = FileUtils.resolveAccountPath(tempDir, multi);
+    try (final var flatFile = KeyedFlatFile.<StakePoolContext>createFlatFile(StakePoolContext.BYTES, filePath)) {
+      final var cache = new StakePoolCacheImpl(
+          Duration.ofMillis(10), null, List.of(), Map.of(multi, flatFile), contexts, LoopHeartbeat.NONE
+      );
+      cache.accept(poolAccount(multi, key(52), mint));
+      assertSame(winner, cache.get(mint));
+      assertEquals(0, Files.size(filePath), "only the winner appends the pool");
+    }
+  }
+
+  @Test
   void aClosedCacheRejectsNewPools(@TempDir final Path tempDir) throws Exception {
     final var multi = POOLS.stakePoolProgram();
     final var started = initCache(tempDir, rpcCaller(program -> List.of()));

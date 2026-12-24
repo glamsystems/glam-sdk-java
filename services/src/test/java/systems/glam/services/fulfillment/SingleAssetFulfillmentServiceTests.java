@@ -24,6 +24,7 @@ import systems.glam.services.mints.MintContext;
 import systems.glam.services.tests.LogCapture;
 import systems.glam.services.tests.Workers;
 
+import java.lang.reflect.Proxy;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -100,7 +101,8 @@ final class SingleAssetFulfillmentServiceTests {
         new EngineField[][]{{
             new EngineField(EngineFieldName.NotifyAndSettle, new EngineFieldValue.NotifyAndSettle(
                 notifyAndSettle(redeemType, timeUnit, redeemNoticePeriod)
-            ))
+            )
+            )
         }}
     );
     final var accountClient = systems.glam.sdk.GlamAccountClient.createClient(SOLANA, GLAM, FEE_PAYER, STATE_KEY);
@@ -127,6 +129,9 @@ final class SingleAssetFulfillmentServiceTests {
     RuntimeException fetchFailure;
     final Map<PublicKey, AccountInfo<byte[]>> accounts = new HashMap<>();
     final ArrayDeque<Boolean> feePayerLow = new ArrayDeque<>();
+    /// Interrupts the loop's thread as it reads the fee payer's balance, after the fetch: a low
+    /// balance then takes the interrupt into the wait.
+    boolean interruptOnFeePayerRead;
     final ArrayDeque<Boolean> processResults = new ArrayDeque<>();
     final List<String> processedContexts = new ArrayList<>();
     final List<List<Instruction>> processedBatches = new ArrayList<>();
@@ -192,6 +197,9 @@ final class SingleAssetFulfillmentServiceTests {
     public boolean feePayerBalanceLow() {
       if (feePayerLow.isEmpty()) {
         throw new StopRun();
+      }
+      if (interruptOnFeePayerRead) {
+        Thread.currentThread().interrupt();
       }
       return feePayerLow.removeFirst();
     }
@@ -271,7 +279,10 @@ final class SingleAssetFulfillmentServiceTests {
 
   // --- fixtures -------------------------------------------------------------
 
-  private static AccountInfo<byte[]> account(final PublicKey key, final long slot, final PublicKey owner, final byte[] data) {
+  private static AccountInfo<byte[]> account(final PublicKey key,
+                                             final long slot,
+                                             final PublicKey owner,
+                                             final byte[] data) {
     return new AccountInfo<>(key, new Context(slot, null), false, 0, owner, java.math.BigInteger.ZERO, 0, data);
   }
 
@@ -409,7 +420,8 @@ final class SingleAssetFulfillmentServiceTests {
       // the loop ended on the script running dry at the second fetch, not on the division
       logs.assertLogged(Level.SEVERE, "The fulfillment loop has ended: " + ScriptedContext.StopRun.class.getName());
       assertTrue(logs.messages().stream().noneMatch(m -> m != null && m.contains(ArithmeticException.class.getName())),
-          () -> logs.messages().toString());
+          () -> logs.messages().toString()
+      );
     }
     assertEquals(2, harness.ctx.fetches);
     assertEquals(List.of(), harness.ctx.processedContexts);
@@ -436,7 +448,8 @@ final class SingleAssetFulfillmentServiceTests {
   void fulfillableRedemptionsAreExecutedAndTheNavIsLogged() {
     final var harness = harness(NoticePeriodType.Hard, TimeUnit.Second, 100L, false, 5, 30);
     harness.serveAccounts(500L, 4_000_000L, 2_000_000_000L,
-        queueData(pending(1, 40L, 9_000L), pending(2, 10L, 9_950L)));
+        queueData(pending(1, 40L, 9_000L), pending(2, 10L, 9_950L))
+    );
     harness.ctx.clock = clock(500L, 10_000L);
     harness.ctx.feePayerLow.add(false);
     harness.ctx.processResults.add(true);
@@ -551,7 +564,8 @@ final class SingleAssetFulfillmentServiceTests {
       logs.assertLogged(Level.SEVERE, "The fulfillment loop has ended: " + ScriptedContext.StopRun.class.getName());
       // a delivered page is no failure of its own
       assertTrue(logs.messages().stream().noneMatch(m -> m != null && m.contains("may not have been delivered")),
-          () -> logs.messages().toString());
+          () -> logs.messages().toString()
+      );
     }
     assertEquals(1, harness.ctx.pages.size(), harness.ctx.pages::toString);
   }
@@ -626,7 +640,8 @@ final class SingleAssetFulfillmentServiceTests {
     final var runner = new Thread(() -> {
       harness.service.run();
       interruptedAfterRun.set(Thread.currentThread().isInterrupted());
-    }, "fulfillment-loop");
+    }, "fulfillment-loop"
+    );
     try (final var logs = LogCapture.attach(LOGGER_NAME)) {
       runner.start();
       try {
@@ -641,7 +656,8 @@ final class SingleAssetFulfillmentServiceTests {
       assertEquals(Boolean.TRUE, interruptedAfterRun.get(), "run() must keep the interrupt for its caller");
       // an interrupted await is a shutdown, not a lost page
       assertTrue(logs.messages().stream().noneMatch(m -> m != null && m.contains("may not have been delivered")),
-          () -> logs.messages().toString());
+          () -> logs.messages().toString()
+      );
     }
   }
 
@@ -654,6 +670,25 @@ final class SingleAssetFulfillmentServiceTests {
   // around the InterruptedException (the flag restored since ravina 25.8.0; the loop reads the
   // cause either way), so the loop meets a shutdown as the failure of a fetch: it is a shutdown
   // all the same.
+
+  /// An interrupt that meets the loop in its wait ends it quietly, with the flag re-set for the
+  /// caller: no record at any level, and no page.
+  @Test
+  void anInterruptDuringTheWaitEndsTheLoopQuietlyAndIsKept() {
+    final var harness = harness(NoticePeriodType.Hard, TimeUnit.Second, 100L, false, 5, 30);
+    harness.ctx.feePayerLow.add(true);
+    harness.ctx.interruptOnFeePayerRead = true;
+    try (final var logs = LogCapture.attach(LOGGER_NAME)) {
+      harness.service.run();
+      // read and cleared in one, so that no later test inherits the flag
+      assertTrue(Thread.interrupted(), "run() must re-set the interrupt for its caller");
+      assertEquals(List.of(), logs.messages(), "a shutdown is not a failure");
+    } finally {
+      Thread.interrupted();
+    }
+    assertEquals(1, harness.ctx.fetches, "the loop ended in the wait after its first fetch");
+    assertTrue(harness.ctx.pages.isEmpty(), harness.ctx.pages::toString);
+  }
 
   /// An interrupt wrapped in the fetch's failure ends the loop quietly, with the flag re-set for
   /// the caller: one DEBUG record, nothing at ERROR, and no page.
@@ -825,13 +860,26 @@ final class SingleAssetFulfillmentServiceTests {
 
     final var untokenized = stateClient(NoticePeriodType.Hard, TimeUnit.Second, 100L, PublicKey.NONE);
     final var none = assertThrows(IllegalStateException.class, () ->
-        FulfillmentService.createSingleAssetService(ctx, false, untokenized, vaultMintContext, baseAssetMintContext));
+        FulfillmentService.createSingleAssetService(ctx, false, untokenized, vaultMintContext, baseAssetMintContext)
+    );
     assertEquals("Must be a tokenized vault", none.getMessage());
 
     final var tokenized = stateClient(NoticePeriodType.Hard, TimeUnit.Second, 100L, MINT_PDA);
+    // the shipped client answers PublicKey.NONE for a missing mint; another may answer null
+    final var withoutMint = (StateAccountClient) Proxy.newProxyInstance(
+        StateAccountClient.class.getClassLoader(),
+        new Class<?>[]{StateAccountClient.class},
+        (_, method, args) -> method.getName().equals("mint") ? null : method.invoke(tokenized, args)
+    );
+    final var missing = assertThrows(IllegalStateException.class, () ->
+        FulfillmentService.createSingleAssetService(ctx, false, withoutMint, vaultMintContext, baseAssetMintContext)
+    );
+    assertEquals("Must be a tokenized vault", missing.getMessage());
+
     final var mismatched = MintContext.createContext(SOLANA, BASE_ASSET_MINT, 6, SOLANA.tokenProgram());
     final var mismatch = assertThrows(IllegalStateException.class, () ->
-        FulfillmentService.createSingleAssetService(ctx, false, tokenized, mismatched, baseAssetMintContext));
+        FulfillmentService.createSingleAssetService(ctx, false, tokenized, mismatched, baseAssetMintContext)
+    );
     assertTrue(mismatch.getMessage().startsWith("Expected vault ATA to be the mint"), mismatch::getMessage);
   }
 
@@ -857,7 +905,8 @@ final class SingleAssetFulfillmentServiceTests {
       } catch (final InterruptedException e) {
         Thread.currentThread().interrupt();
       }
-    }, "fulfillment-waiter");
+    }, "fulfillment-waiter"
+    );
     thread.setDaemon(true);
     thread.start();
     return thread;
@@ -865,7 +914,8 @@ final class SingleAssetFulfillmentServiceTests {
 
   /// Returns once the waiter is parked on the state-change condition. awaitChange takes no
   /// timed wait before that park, so its first TIMED_WAITING is the park itself.
-  private static void awaitParked(final BaseFulfillmentService service, final Thread waiter) throws InterruptedException {
+  private static void awaitParked(final BaseFulfillmentService service,
+                                  final Thread waiter) throws InterruptedException {
     final long deadline = System.nanoTime() + MILLISECONDS.toNanos(Workers.FIXTURE_DEADLINE_MILLIS);
     while (waiter.getState() != Thread.State.TIMED_WAITING) {
       assertTrue(waiter.isAlive(), "the waiter left awaitChange before parking");
@@ -897,7 +947,8 @@ final class SingleAssetFulfillmentServiceTests {
   }
 
   /// A woken waiter must leave awaitChange, and once it has, nobody holds the lock.
-  private static void assertLeftAwaitChange(final BaseFulfillmentService service, final Thread waiter) throws InterruptedException {
+  private static void assertLeftAwaitChange(final BaseFulfillmentService service,
+                                            final Thread waiter) throws InterruptedException {
     Workers.joinWithin(waiter, "the woken waiter never left awaitChange");
     assertFalse(service.lock.isLocked(), "awaitChange returned without releasing the service lock");
   }
@@ -1134,7 +1185,9 @@ final class SingleAssetFulfillmentServiceTests {
 
       // an oversized account whose head looks like the base asset ATA is not one
       assertStillWaiting(service, account(harness.ataKey, 32L, SOLANA.tokenProgram(),
-          Arrays.copyOf(tokenAccountData(BASE_ASSET_MINT, 99L), 200)));
+              Arrays.copyOf(tokenAccountData(BASE_ASSET_MINT, 99L), 200)
+          )
+      );
 
       // the right shape under the wrong owner is ignored
       assertStillWaiting(service, account(harness.ataKey, 33L, SOLANA.systemProgram(), tokenAccountData(BASE_ASSET_MINT, 99L)));

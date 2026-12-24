@@ -32,6 +32,7 @@ import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -303,6 +304,7 @@ final class GlobalConfigCacheTests {
     assertNull(cache.getByIndex(lastIndex + 1));
     assertNull(cache.getByIndex(Integer.MAX_VALUE));
     assertNull(cache.topPriorityForMint(PublicKey.NONE));
+    assertUnlocked(cache);
   }
 
   @Test
@@ -1142,19 +1144,7 @@ final class GlobalConfigCacheTests {
     final var called = new AtomicReference<String>();
     cache.subscribe(new TestGlobalConfigListener(called));
 
-    final var globalConfig = GlobalConfig.read(globalConfigData, 0);
-    final var metas = Arrays.copyOf(globalConfig.assetMetas(), globalConfig.assetMetas().length);
-    final var first = metas[0];
-    metas[0] = new AssetMeta(
-        first.asset(), first.decimals() + 1, first.oracle(),
-        first.oracleSource(), first.maxAgeSeconds(), first.priority(), first.padding()
-    );
-    final byte[] invalid = new GlobalConfig(
-        globalConfig._address(), globalConfig.discriminator(),
-        globalConfig.admin(), globalConfig.feeAuthority(), globalConfig.referrer(),
-        globalConfig.baseFeeBps(), globalConfig.flowFeeBps(),
-        metas
-    ).write();
+    final byte[] invalid = withFirstAssetDecimalsBumped();
 
     cache.accept(accountInfo(before.slot() + 1, configProgram, invalid));
 
@@ -1868,6 +1858,22 @@ final class GlobalConfigCacheTests {
     ).write();
   }
 
+  private static byte[] withFirstAssetDecimalsBumped() {
+    final var globalConfig = GlobalConfig.read(globalConfigData, 0);
+    final var metas = globalConfig.assetMetas().clone();
+    final var first = metas[0];
+    metas[0] = new AssetMeta(
+        first.asset(), first.decimals() + 1, first.oracle(),
+        first.oracleSource(), first.maxAgeSeconds(), first.priority(), first.padding()
+    );
+    return new GlobalConfig(
+        globalConfig._address(), globalConfig.discriminator(),
+        globalConfig.admin(), globalConfig.feeAuthority(), globalConfig.referrer(),
+        globalConfig.baseFeeBps(), globalConfig.flowFeeBps(),
+        metas
+    ).write();
+  }
+
   @Test
   void theRunLoopRefetchesOnTheDelayAndStopsWhenInvalidated(@TempDir final Path tempDir) throws Exception {
     final var consumerQueues = new java.util.concurrent.atomic.AtomicInteger();
@@ -1875,19 +1881,7 @@ final class GlobalConfigCacheTests {
     final var cache = createCache(tempDir, NULL_MINT_CACHE, fetcher, Duration.ofMillis(40));
 
     // an invalid replacement, built up front: one that empties the cache once accepted
-    final var globalConfig = GlobalConfig.read(globalConfigData, 0);
-    final var metas = Arrays.copyOf(globalConfig.assetMetas(), globalConfig.assetMetas().length);
-    final var first = metas[0];
-    metas[0] = new AssetMeta(
-        first.asset(), first.decimals() + 1, first.oracle(),
-        first.oracleSource(), first.maxAgeSeconds(), first.priority(), first.padding()
-    );
-    final byte[] invalid = new GlobalConfig(
-        globalConfig._address(), globalConfig.discriminator(),
-        globalConfig.admin(), globalConfig.feeAuthority(), globalConfig.referrer(),
-        globalConfig.baseFeeBps(), globalConfig.flowFeeBps(),
-        metas
-    ).write();
+    final byte[] invalid = withFirstAssetDecimalsBumped();
 
     final var runner = new Thread(cache::run, "global-config-cache");
     runner.start();
@@ -1905,6 +1899,105 @@ final class GlobalConfigCacheTests {
       assertUnlocked(cache);
     } finally {
       releaseWriteLock(cache);
+      runner.interrupt();
+      runner.join(Workers.FIXTURE_DEADLINE_MILLIS);
+    }
+  }
+
+  /// The invalidation runs with the write lock held, so the loop cannot leave its wait in
+  /// between: whether it was signalled shows as whether it queues for the lock.
+  private static void assertWakesTheParkedLoop(final Path tempDir,
+                                               final Consumer<GlobalConfigCacheImpl> invalidate) throws Exception {
+    final var consumerQueues = new java.util.concurrent.atomic.AtomicInteger();
+    final var fetcher = scriptedFetcher(consumerQueues, new ArrayList<>(), () -> null);
+    final var cache = createCache(tempDir, NULL_MINT_CACHE, fetcher, Duration.ofSeconds(30));
+
+    final var loop = new FutureTask<Void>(cache::run, null);
+    final var runner = new Thread(loop, "global-config-cache");
+    runner.start();
+    try {
+      awaitTrue("the loop reaches its timed park", () -> runner.getState() == Thread.State.TIMED_WAITING);
+      final var writeLock = cache.lock.writeLock();
+      writeLock.lock();
+      try {
+        assertFalse(cache.lock.hasQueuedThread(runner), "the loop must be parked for the delay, not for the lock");
+        invalidate.accept(cache);
+        assertNull(cache.globalConfig());
+        assertTrue(cache.lock.hasQueuedThread(runner), "the invalidation must wake the parked loop");
+      } finally {
+        writeLock.unlock();
+      }
+      Workers.joinWithin(runner, "the woken loop must exit");
+      assertDoesNotThrow(() -> loop.get(), "run threw");
+      assertEquals(1, consumerQueues.get(), "an invalidated cache must not be refreshed");
+      assertUnlocked(cache);
+    } finally {
+      runner.interrupt();
+      runner.join(Workers.FIXTURE_DEADLINE_MILLIS);
+    }
+  }
+
+  @Test
+  void aRejectedConfigWakesTheParkedLoop(@TempDir final Path tempDir) throws Exception {
+    final byte[] invalid = withFirstAssetDecimalsBumped();
+
+    assertWakesTheParkedLoop(tempDir, cache -> cache.accept(
+            accountInfo(cache.globalConfigUpdate().slot() + 1, GlamAccounts.MAIN_NET.configProgram(), invalid)
+        )
+    );
+  }
+
+  private static void assertRejectsNineDecimalUsdc(final GlobalConfigCacheImpl cache) {
+    final var usdc = PublicKey.fromBase58Encoded("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    final var mismatched = MintContext.createContext(SolanaAccounts.MAIN_NET, usdc, 9, 0);
+    assertThrows(IllegalStateException.class, () -> cache.topPriorityForMintChecked(mismatched));
+  }
+
+  @Test
+  void aDecimalsMismatchWakesTheParkedLoop(@TempDir final Path tempDir) throws Exception {
+    assertWakesTheParkedLoop(tempDir, GlobalConfigCacheTests::assertRejectsNineDecimalUsdc);
+  }
+
+  /// A condition may wake its waiter for no reason. Nothing public wakes the loop and leaves the
+  /// cache valid, so the test invalidates the cache and restores it before the loop can look.
+  @Test
+  void aWakeUpThatIsNeitherLapseNorForceDoesNotEndTheCycle(@TempDir final Path tempDir) throws Exception {
+    final var consumerQueues = new java.util.concurrent.atomic.AtomicInteger();
+    final var heartbeat = new RecordingHeartbeat();
+    final var fetcher = refreshCountingFetcher(consumerQueues, _ -> {
+        }
+    );
+    final var cache = createCache(tempDir, fetcher, Duration.ofSeconds(30), heartbeat);
+
+    final var loop = new FutureTask<Void>(cache::run, null);
+    final var runner = new Thread(loop, "global-config-cache");
+    runner.start();
+    try {
+      awaitTrue("the loop reaches its timed park", () -> runner.getState() == Thread.State.TIMED_WAITING);
+      final var writeLock = cache.lock.writeLock();
+      writeLock.lock();
+      try {
+        final var globalConfigUpdate = cache.globalConfigUpdate;
+        final var assetMetaMap = cache.assetMetaMap;
+        assertRejectsNineDecimalUsdc(cache);
+        cache.globalConfigUpdate = globalConfigUpdate;
+        cache.assetMetaMap = assetMetaMap;
+        assertTrue(cache.lock.hasQueuedThread(runner), "the loop must have been woken");
+      } finally {
+        writeLock.unlock();
+      }
+      // a woken thread stays TIMED_WAITING until it gets the lock
+      awaitTrue("the loop parks again", () -> !cache.lock.hasQueuedThread(runner)
+          && runner.getState() == Thread.State.TIMED_WAITING
+      );
+      assertEquals(1, consumerQueues.get(), "the wake-up must not queue another fetch");
+      assertEquals(0, heartbeat.ticks(), "the wake-up must not count as a cycle");
+
+      runner.interrupt();
+      Workers.joinWithin(runner, "the interrupt must end the parked loop");
+      assertDoesNotThrow(() -> loop.get(), "run threw");
+      assertUnlocked(cache);
+    } finally {
       runner.interrupt();
       runner.join(Workers.FIXTURE_DEADLINE_MILLIS);
     }
@@ -2026,6 +2119,47 @@ final class GlobalConfigCacheTests {
       assertEquals(newSlot, seen.get().slot());
     } finally {
       releaseWriteLock(cache);
+      waiter.interrupt();
+      waiter.join(Workers.FIXTURE_DEADLINE_MILLIS);
+    }
+  }
+
+  /// A condition may wake its waiter for no reason. Nothing public signals without a new config,
+  /// so the test accepts one and takes it back before the waiter can look.
+  @Test
+  void aWakeUpWithoutANewConfigKeepsWaiting(@TempDir final Path tempDir) throws Exception {
+    final var cache = createCache(tempDir);
+    final var configProgram = GlamAccounts.MAIN_NET.configProgram();
+    final var current = cache.globalConfigUpdate();
+
+    final var wait = new FutureTask<>(
+        () -> cache.awaitNewGlobalConfig(current, java.util.concurrent.TimeUnit.SECONDS.toNanos(30L))
+    );
+    final var waiter = new Thread(wait, "global-config-waiter");
+    waiter.start();
+    try {
+      awaitTrue("the waiter parks on the condition", () -> waiter.getState() == Thread.State.TIMED_WAITING);
+      final var writeLock = cache.lock.writeLock();
+      writeLock.lock();
+      try {
+        cache.accept(accountInfo(current.slot() + 1, configProgram, withBaseFeeBumped(1)));
+        cache.globalConfigUpdate = current;
+        assertTrue(cache.lock.hasQueuedThread(waiter), "the waiter must have been woken");
+      } finally {
+        writeLock.unlock();
+      }
+      // a woken thread stays TIMED_WAITING until it gets the lock
+      awaitTrue("the waiter parks again or is done", () -> !cache.lock.hasQueuedThread(waiter)
+          && (waiter.getState() == Thread.State.TIMED_WAITING || !waiter.isAlive())
+      );
+
+      cache.accept(accountInfo(current.slot() + 2, configProgram, withBaseFeeBumped(2)));
+      assertReleasedByThisThread(cache);
+      Workers.joinWithin(waiter, "the accepted replacement must wake the waiter");
+      final var seen = assertDoesNotThrow(() -> wait.get(), "awaitNewGlobalConfig threw");
+      assertEquals(current.slot() + 2, seen.slot());
+      assertUnlocked(cache);
+    } finally {
       waiter.interrupt();
       waiter.join(Workers.FIXTURE_DEADLINE_MILLIS);
     }

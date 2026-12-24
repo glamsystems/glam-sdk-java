@@ -423,6 +423,20 @@ final class KeyedFlatFileTests {
   }
 
   @Test
+  void aDeleteThatCannotBeFlushedIsReported(@TempDir final Path tempDir) throws Exception {
+    final var filePath = tempDir.resolve("entries.dat");
+    final var channel = new FaultyChannel(filePath);
+    try (final var file = new KeyedFlatFileImpl<Entry>(ENTRY_SIZE, filePath, channel)) {
+      file.appendEntry(new Entry(1, 11));
+
+      channel.failForce = true;
+      final var unflushed = assertThrows(UncheckedIOException.class, () -> file.deleteEntry(Entry.keyBytes(1), null));
+      assertEquals("flush failed", unflushed.getCause().getMessage());
+      assertUnlocked(file);
+    }
+  }
+
+  @Test
   void aFailedOverwriteLeavesTheFileEmpty(@TempDir final Path tempDir) throws Exception {
     final var filePath = tempDir.resolve("entries.dat");
     final var channel = new FaultyChannel(filePath);

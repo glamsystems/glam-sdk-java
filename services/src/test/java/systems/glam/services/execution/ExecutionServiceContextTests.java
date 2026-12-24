@@ -92,7 +92,7 @@ final class ExecutionServiceContextTests {
         }
     );
 
-    final var context = new ExecutionServiceContextImpl(serviceContext, epochInfoService, instructionProcessor);
+    final var context = ExecutionServiceContext.createContext(serviceContext, epochInfoService, instructionProcessor);
 
     assertSame(epochInfoService, context.epochInfoService());
     assertSame(instructionProcessor, context.instructionProcessor());

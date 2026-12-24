@@ -313,6 +313,23 @@ final class MintCacheImplTest {
   }
 
   @Test
+  void aDeleteOfAnUnknownMintLeavesTheFileAlone(@TempDir final Path tempDir) throws Exception {
+    final var mintKey = PublicKey.fromBase58Encoded("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    final var mintContext = MintContext.createContext(SOLANA_ACCOUNTS, mintKey, 6, SOLANA_ACCOUNTS.tokenProgram());
+    final var cacheFile = tempDir.resolve("mint_cache.dat");
+    // B opens the file before A writes to it, so only A holds the mint
+    try (final var cacheA = MintCache.createCache(SOLANA_ACCOUNTS, cacheFile);
+         final var cacheB = MintCache.createCache(SOLANA_ACCOUNTS, cacheFile)) {
+      cacheA.setGet(mintContext);
+      final byte[] persisted = Files.readAllBytes(cacheFile);
+
+      assertNull(cacheB.delete(mintKey));
+      assertArrayEquals(persisted, Files.readAllBytes(cacheFile));
+      assertSame(mintContext, cacheA.delete(mintKey));
+    }
+  }
+
+  @Test
   void aClosedCacheRefusesNewEntries(@TempDir final Path tempDir) {
     final var mintKey1 = PublicKey.fromBase58Encoded("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
     final var mintKey2 = PublicKey.fromBase58Encoded("So11111111111111111111111111111111111111112");

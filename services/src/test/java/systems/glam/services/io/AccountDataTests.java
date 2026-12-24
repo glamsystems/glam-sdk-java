@@ -40,6 +40,15 @@ final class AccountDataTests {
   }
 
   @Test
+  void theDiscriminatorAloneDecidesWithoutALength() {
+    assertTrue(data(64, true).isAccount(DISCRIMINATOR));
+    assertTrue(data(8, true).isAccount(DISCRIMINATOR));
+    assertFalse(data(64, false).isAccount(DISCRIMINATOR));
+    assertFalse(new AccountData(Arrays.copyOf(DISCRIMINATOR.data(), 7), KEY).isAccount(DISCRIMINATOR));
+    assertFalse(AccountData.EMPTY.isAccount(DISCRIMINATOR));
+  }
+
+  @Test
   void createDataParsesTheKeyFromTheFileName() {
     final var key = PublicKey.fromBase58Encoded("So11111111111111111111111111111111111111112");
     final var accountData = AccountData.createData(key.toBase58() + ".dat", new byte[]{1});

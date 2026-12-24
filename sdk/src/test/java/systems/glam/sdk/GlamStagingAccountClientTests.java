@@ -269,6 +269,10 @@ final class GlamStagingAccountClientTests {
     assertEquals(2, stateClient.externalPositions().length);
     assertSame(client, stateClient.accountClient());
 
+    assertEquals(86_400L, stateClient.redeemNoticePeriod());
+    assertTrue(stateClient.redeemWindowInSeconds());
+    assertFalse(stateClient.softRedeem());
+
     // integration ACLs: kamino bitmask 3 grants lending and vaults
     assertTrue(stateClient.kaminoLendEnabled());
     assertTrue(stateClient.kaminoVaultsEnabled());
@@ -320,6 +324,12 @@ final class GlamStagingAccountClientTests {
   /// The real staging account with `integrationAcls` and `delegateAcls` in place of its own.
   private static StateAccountClient createStateAccountClient(final IntegrationAcl[] integrationAcls,
                                                              final DelegateAcl... delegateAcls) {
+    return createStateAccountClient(integrationAcls, delegateAcls, realStateAccount().params());
+  }
+
+  private static StateAccountClient createStateAccountClient(final IntegrationAcl[] integrationAcls,
+                                                             final DelegateAcl[] delegateAcls,
+                                                             final EngineField[][] params) {
     final var state = realStateAccount();
     final byte[] stateData = new StateAccount(
         state._address(), state.discriminator(), state.accountType(), state.enabled(), state.vault(), state.owner(),
@@ -327,12 +337,53 @@ final class GlamStagingAccountClientTests {
         state.baseAssetMint(), state.baseAssetDecimals(), state.baseAssetTokenProgram(),
         state.name(), state.timelockDuration(), state.timelockExpiresAt(),
         state.mint(), state.assets(), integrationAcls, delegateAcls,
-        state.externalPositions(), state.pricedProtocols(), state.params()
+        state.externalPositions(), state.pricedProtocols(), params
     ).write();
     return createClient().createStateAccountClient(new AccountInfo<>(
         STATE_KEY, new Context(123L, null), false, 0,
         STAGING.protocolProgram(), BigInteger.ZERO, 0, stateData
     ));
+  }
+
+  /// The subscribe side holds values of its own, so a read of the wrong side shows.
+  private static EngineField notifyAndSettle(final NoticePeriodType subscribeType,
+                                             final NoticePeriodType redeemType,
+                                             final TimeUnit timeUnit) {
+    return new EngineField(EngineFieldName.NotifyAndSettle, new EngineFieldValue.NotifyAndSettle(new NotifyAndSettle(
+        ValuationModel.Continuous, false,
+        subscribeType, 11L, 12L, 13L,
+        redeemType, 21L, 22L, 23L,
+        timeUnit, new byte[NotifyAndSettle.PADDING_LEN]
+    ))
+    );
+  }
+
+  @Test
+  void redeemParametersComeFromNotifyAndSettle() {
+    final var state = realStateAccount();
+    final var otherField = new EngineField(EngineFieldName.TimelockDuration, new EngineFieldValue.U64(1_000_000L));
+
+    final var softSeconds = createStateAccountClient(state.integrationAcls(), state.delegateAcls(), new EngineField[][]{
+            {otherField, notifyAndSettle(NoticePeriodType.Hard, NoticePeriodType.Soft, TimeUnit.Second)}
+        }
+    );
+    assertEquals(21L, softSeconds.redeemNoticePeriod());
+    assertEquals(22L, softSeconds.redeemSettlementPeriod());
+    assertEquals(23L, softSeconds.redeemCancellationWindow());
+    assertTrue(softSeconds.redeemWindowInSeconds());
+    assertTrue(softSeconds.softRedeem());
+
+    // in a later group of params
+    final var hardSlots = createStateAccountClient(state.integrationAcls(), state.delegateAcls(), new EngineField[][]{
+            {otherField},
+            {notifyAndSettle(NoticePeriodType.Soft, NoticePeriodType.Hard, TimeUnit.Slot)}
+        }
+    );
+    assertEquals(21L, hardSlots.redeemNoticePeriod());
+    assertEquals(22L, hardSlots.redeemSettlementPeriod());
+    assertEquals(23L, hardSlots.redeemCancellationWindow());
+    assertFalse(hardSlots.redeemWindowInSeconds());
+    assertFalse(hardSlots.softRedeem());
   }
 
   @Test

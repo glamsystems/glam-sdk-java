@@ -65,52 +65,58 @@ final class IntegrationServiceContextTests {
     final var cachedMint = MintContext.createContext(SOLANA, mintKey, 9, SOLANA.tokenProgram());
     final var setMints = new java.util.ArrayList<MintContext>();
     final var mintCache = stub(MintCache.class, (proxy, method, args) -> switch (method.getName()) {
-      case "get" -> {
-        assertEquals(mintKey, args[0]);
-        yield cachedMint;
-      }
-      case "setGet" -> {
-        setMints.add((MintContext) args[0]);
-        yield cachedMint;
-      }
-      default -> throw new UnsupportedOperationException(method.getName());
-    });
+          case "get" -> {
+            assertEquals(mintKey, args[0]);
+            yield cachedMint;
+          }
+          case "setGet" -> {
+            setMints.add((MintContext) args[0]);
+            yield cachedMint;
+          }
+          default -> throw new UnsupportedOperationException(method.getName());
+        }
+    );
 
     final var stakePoolContext = new StakePoolContext(null, null, null);
     final var stakePoolCache = stub(StakePoolCache.class, (proxy, method, args) -> {
-      if (method.getName().equals("get")) {
-        assertEquals(mintKey, args[0]);
-        return stakePoolContext;
-      }
-      throw new UnsupportedOperationException(method.getName());
-    });
+          if (method.getName().equals("get")) {
+            assertEquals(mintKey, args[0]);
+            return stakePoolContext;
+          }
+          throw new UnsupportedOperationException(method.getName());
+        }
+    );
 
     final var solAssetMeta = stub(AssetMetaContext.class, (proxy, method, args) -> {
-      throw new UnsupportedOperationException(method.getName());
-    });
+          throw new UnsupportedOperationException(method.getName());
+        }
+    );
     final var mintAssetMeta = stub(AssetMetaContext.class, (proxy, method, args) -> {
-      throw new UnsupportedOperationException(method.getName());
-    });
+          throw new UnsupportedOperationException(method.getName());
+        }
+    );
     final var globalConfigCache = stub(GlobalConfigCache.class, (proxy, method, args) -> switch (method.getName()) {
-      case "solAssetMeta" -> solAssetMeta;
-      case "topPriorityForMintChecked" -> {
-        assertEquals(mintKey, args[0]);
-        yield mintAssetMeta;
-      }
-      default -> throw new UnsupportedOperationException(method.getName());
-    });
+          case "solAssetMeta" -> solAssetMeta;
+          case "topPriorityForMintChecked" -> {
+            assertEquals(mintKey, args[0]);
+            yield mintAssetMeta;
+          }
+          default -> throw new UnsupportedOperationException(method.getName());
+        }
+    );
 
     final var queued = new java.util.ArrayList<Object>();
     final var accountFetcher = stub(AccountFetcher.class, (proxy, method, args) -> {
-      if (method.getName().equals("queueUnique")) {
-        queued.add(args[0]);
-        queued.add(args[1]);
-        return null;
-      }
-      throw new UnsupportedOperationException(method.getName());
-    });
+          if (method.getName().equals("queueUnique")) {
+            queued.add(args[0]);
+            queued.add(args[1]);
+            return null;
+          }
+          throw new UnsupportedOperationException(method.getName());
+        }
+    );
 
-    final var context = new IntegrationServiceContextImpl(
+    final var context = IntegrationServiceContext.createContext(
         serviceContext,
         mintCache, stakePoolCache, globalConfigCache, accountFetcher,
         KaminoAccounts.MAIN_NET,
@@ -119,6 +125,7 @@ final class IntegrationServiceContextTests {
     );
 
     assertSame(serviceContext, context.serviceContext());
+    assertEquals(SOLANA.readClockSysVar(), context.readClockSysVar());
     assertSame(accountFetcher, context.accountFetcher());
     assertSame(globalConfigCache, context.globalConfigCache());
 

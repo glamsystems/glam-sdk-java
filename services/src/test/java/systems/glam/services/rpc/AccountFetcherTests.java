@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Handler;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
@@ -962,6 +963,64 @@ final class AccountFetcherTests {
     assertSame(first.received.getFirst(), second.received.getFirst());
   }
 
+  /// The drain finds the in-flight batch empty, then takes the lock to close the cycle. The
+  /// test holds the lock across that gap and queues inside it.
+  @Test
+  void aRequestThatJoinsAtTheEndOfTheDrainIsServedByThatCycle() throws InterruptedException {
+    final var rpc = new RecordingRpc();
+    rpc.interruptOnCall = Integer.MAX_VALUE;
+    final var present = key(1);
+    rpc.universe.put(present, account(present, 1L, new byte[]{1}));
+    // the tick after the first cycle ends the loop
+    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of(), new RecordingHeartbeat(1));
+
+    final var dispatched = new CountDownLatch(1);
+    final var lockHeld = new CountDownLatch(1);
+    final var first = new RecordingConsumer() {
+      @Override
+      public void accept(final List<AccountInfo<byte[]>> accounts,
+                         final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+        super.accept(accounts, accountMap);
+        dispatched.countDown();
+        try {
+          // dispatch swallows a RuntimeException; an Error reaches the test through run()
+          assertTrue(lockHeld.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the test never took the lock");
+        } catch (final InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
+    };
+    final var late = new RecordingConsumer();
+    fetcher.queue(List.of(present), first);
+
+    final var run = new FutureTask<Void>(fetcher::run, null);
+    final var worker = new Thread(run, "account-fetcher");
+    worker.start();
+    try {
+      assertTrue(dispatched.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the first consumer was never served");
+      assertTrue(fetcher.lock.tryLock(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "the running loop kept the fetcher's lock");
+      try {
+        lockHeld.countDown();
+        awaitWithin("the drain to close the cycle", () -> fetcher.lock.hasQueuedThread(worker));
+        fetcher.queue(List.of(present), late);
+        assertEquals(1, fetcher.currentBatchSize(), "the request did not join the batch in flight");
+      } finally {
+        fetcher.lock.unlock();
+      }
+      assertExitsWithin(worker, "the loop must close the cycle and end on its tick's interrupt");
+      assertRanCleanly(run);
+    } finally {
+      stop(fetcher, rpc, worker);
+    }
+
+    assertEquals(1, first.received.size());
+    assertEquals(1, late.received.size(), "the late request was left behind");
+    assertSame(first.received.getFirst(), late.received.getFirst());
+    assertEquals(0, fetcher.currentBatchSize());
+    assertEquals(1, rpc.calls.size());
+    assertFalse(fetcher.lock.isLocked());
+  }
+
   @Test
   void alwaysFetchKeysAreRestoredBetweenCycles() {
     final var rpc = new RecordingRpc();
@@ -1658,6 +1717,33 @@ final class AccountFetcherTests {
   }
 
   @Test
+  void directAnOwnerThatThrowsOnItsDroppedBatchIsLogged() {
+    final var rpc = new RecordingRpc();
+    final var always = key(1);
+    final var neighbor = key(2);
+    final var fetcher = createDirectFetcher(rpc, Set.of(always));
+    final var throwingConsumer = new RecordingConsumer() {
+      @Override
+      public void mutableKeysExceededMaxSize() {
+        super.mutableKeysExceededMaxSize();
+        throw new IllegalStateException("the owner failed");
+      }
+    };
+    final var mutableKeys = new ArrayList<PublicKey>();
+    mutableKeys.add(key(3));
+    fetcher.queue(mutableKeys, throwingConsumer);
+    mutableKeys.addAll(keyRange(1_000, SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS));
+    fetcher.queue(List.of(neighbor));
+
+    try (final var log = LogCapture.attach(AccountFetcher.class.getName())) {
+      assertEquals(Set.of(always, neighbor), Set.copyOf(fetcher.createBatch()));
+      assertTrue(throwingConsumer.exceeded);
+      log.assertLogged(Level.SEVERE, "Account consumer failed handling an oversized batch");
+    }
+    assertFalse(fetcher.lock.isLocked());
+  }
+
+  @Test
   void directAssemblyReleasesTheClaimForADroppedUniqueBatch() {
     final var rpc = new RecordingRpc();
     final var always = key(1);
@@ -1764,7 +1850,7 @@ final class AccountFetcherTests {
   }
 
   // priorityQueue, priorityQueueUnique and queueBatchable return normally whether or
-  // not they queued anything, so the four tests below read a lost submission straight
+  // not they queued anything, so the tests below read a lost submission straight
   // from batch assembly; driven through run() alone it shows only as a loop waiting for
   // a batch that never comes.
 
@@ -1783,6 +1869,55 @@ final class AccountFetcherTests {
     assertEquals(1, fetcher.currentBatchSize());
     fetcher.clearBatch();
     assertEquals(Set.copyOf(waitingKeys), Set.copyOf(fetcher.createBatch()));
+    assertFalse(fetcher.lock.isLocked());
+  }
+
+  @Test
+  void directASingleKeyPriorityRequestJumpsTheQueue() {
+    final var rpc = new RecordingRpc();
+    final var fetcher = createDirectFetcher(rpc, Set.of());
+    final var waitingKeys = keyRange(1_000, SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS);
+    final var urgent = key(1);
+    fetcher.queue(waitingKeys, new RecordingConsumer());
+    fetcher.priorityQueue(urgent, new RecordingConsumer());
+
+    assertEquals(List.of(urgent), fetcher.createBatch());
+    assertEquals(1, fetcher.currentBatchSize());
+    fetcher.clearBatch();
+    assertEquals(Set.copyOf(waitingKeys), Set.copyOf(fetcher.createBatch()));
+    assertFalse(fetcher.lock.isLocked());
+  }
+
+  @Test
+  void directPriorityBatchableListsJumpTheQueue() {
+    final var rpc = new RecordingRpc();
+    final var fetcher = createDirectFetcher(rpc, Set.of());
+    final var waitingKeys = keyRange(1_000, SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS);
+    final var urgent = key(1);
+    fetcher.queue(waitingKeys, new RecordingConsumer());
+    fetcher.priorityQueueBatchable(List.of(urgent), new RecordingConsumer());
+
+    assertEquals(List.of(urgent), fetcher.createBatch());
+    assertEquals(1, fetcher.currentBatchSize());
+    fetcher.clearBatch();
+    assertEquals(Set.copyOf(waitingKeys), Set.copyOf(fetcher.createBatch()));
+    assertFalse(fetcher.lock.isLocked());
+  }
+
+  @Test
+  void directASingleKeyRequestWaitsItsTurn() {
+    final var rpc = new RecordingRpc();
+    final var fetcher = createDirectFetcher(rpc, Set.of());
+    final var waitingKeys = keyRange(1_000, SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS);
+    final var next = key(2);
+    fetcher.queue(waitingKeys, new RecordingConsumer());
+    fetcher.queue(next, new RecordingConsumer());
+
+    assertEquals(Set.copyOf(waitingKeys), Set.copyOf(fetcher.createBatch()));
+    assertEquals(1, fetcher.currentBatchSize());
+    fetcher.clearBatch();
+    assertEquals(List.of(next), fetcher.createBatch());
+    assertEquals(2, fetcher.currentBatchSize());
     assertFalse(fetcher.lock.isLocked());
   }
 

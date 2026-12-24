@@ -1,27 +1,41 @@
 package systems.glam.services.config;
 
+import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import software.sava.core.accounts.PublicKey;
 import software.sava.core.util.LamportDecimal;
+import software.sava.kms.core.signing.SigningService;
 import software.sava.rpc.json.http.request.Commitment;
+import software.sava.services.solana.epoch.EpochInfoService;
 import software.sava.services.solana.transactions.InstructionService;
 import software.sava.services.solana.transactions.TransactionProcessor;
+import software.sava.services.solana.websocket.WebSocketManager;
 import systems.comodal.jsoniter.JsonIterator;
 import systems.glam.sdk.GlamAccounts;
+import systems.glam.services.ServiceContext;
+import systems.glam.services.execution.InstructionProcessor;
 import systems.glam.services.tests.RecordingHeartbeat;
 import systems.glam.services.tests.Workers;
 
+import javax.sql.DataSource;
+import java.io.PrintWriter;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.net.http.HttpClient;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -29,6 +43,7 @@ final class BaseDelegateServiceConfigTests {
 
   private static final String RPC_ENDPOINT = "https://api.mainnet-beta.solana.com";
   private static final String WS_ENDPOINT = "wss://api.mainnet-beta.solana.com";
+  private static final PublicKey SERVICE_KEY = PublicKey.fromBase58Encoded("F1oQY1jbdiJyxxeeuMBF2NsUckboyWo6TSXNqzJbrhxs");
   /// More ticks than the configured fetcher's run takes.
   private static final int TICK_BUDGET = 16;
 
@@ -77,7 +92,7 @@ final class BaseDelegateServiceConfigTests {
         """.formatted(RPC_ENDPOINT, WS_ENDPOINT);
   }
 
-  /// A stand-in whose every call fails: the processor below is only built, never run.
+  /// A stand-in whose every call fails: what is built over one below is never run.
   private static <T> T refusing(final Class<T> type) {
     return type.cast(Proxy.newProxyInstance(
         type.getClassLoader(),
@@ -112,6 +127,53 @@ final class BaseDelegateServiceConfigTests {
     assertSame(config.notifyClient(), processor.notifyClient());
     assertEquals(1.5, processor.cuBudgetMultiplier(), 0.001);
     assertEquals(5, processor.maxRetries());
+  }
+
+  @Test
+  void theTransactionServicesCarryTheConfiguration() {
+    final var properties = minimalRpcProperties("");
+    properties.setProperty("formatter.sig", "sig=%s");
+    properties.setProperty("formatter.address", "addr=%s");
+    properties.setProperty("rpcCallWeights.getProgramAccounts", "7");
+    properties.setProperty("epochService.defaultMillisPerSlot", "417");
+    properties.setProperty("txMonitor.minSleepBetweenSigStatusPolling", "PT3S");
+    final var config = parseProperties(properties);
+    final var webSocketManager = refusing(WebSocketManager.class);
+
+    final var processor = config.createTransactionProcessor(
+        refusing(ExecutorService.class), refusing(SigningService.class), SERVICE_KEY, webSocketManager
+    );
+    assertEquals(SERVICE_KEY, processor.feePayer());
+    assertEquals("sig=%s", processor.formatter().sigFormat());
+    assertSame(config.formatter(), processor.formatter());
+    assertEquals(7, processor.callWeights().getProgramAccounts());
+    assertSame(config.rpcCaller().callWeights(), processor.callWeights());
+    assertSame(config.solanaAccounts(), processor.solanaAccounts());
+    assertSame(webSocketManager, processor.webSocketManager());
+
+    final var epochInfoService = config.createEpochInfoService();
+    assertEquals(417, epochInfoService.defaultMillisPerSlot());
+
+    // a monitor answers none of what it was built from
+    final var txMonitor = config.createTxMonitorService(epochInfoService, webSocketManager, processor);
+    assertNotNull(txMonitor);
+    assertFalse(txMonitor.stopped());
+  }
+
+  @Test
+  void theExecutionContextDelegatesToWhatItIsGiven() {
+    final var config = parseProperties(minimalRpcProperties(""));
+    final var epochInfoService = refusing(EpochInfoService.class);
+    final var instructionProcessor = refusing(InstructionProcessor.class);
+
+    final var context = config.createExecutionServiceContext(
+        refusing(ServiceContext.class), epochInfoService, instructionProcessor
+    );
+    assertSame(epochInfoService, context.epochInfoService());
+    assertSame(instructionProcessor, context.instructionProcessor());
+    // the refusal is the service context's own, so the call reached it
+    final var refusal = assertThrows(UnsupportedOperationException.class, context::feePayerBalanceLow);
+    assertEquals("feePayerBalanceLow", refusal.getMessage());
   }
 
   @Test
@@ -886,12 +948,11 @@ final class BaseDelegateServiceConfigTests {
     properties.setProperty("cacheDirectory", tempDir.toString());
     final var config = parseProperties(properties);
 
-    final var serviceKey = PublicKey.fromBase58Encoded("F1oQY1jbdiJyxxeeuMBF2NsUckboyWo6TSXNqzJbrhxs");
     final var context = config.createServiceContext(
-        Executors.newVirtualThreadPerTaskExecutor(), serviceKey,
+        Executors.newVirtualThreadPerTaskExecutor(), SERVICE_KEY,
         systems.glam.sdk.GlamAccounts.MAIN_NET, systems.glam.sdk.GlamAccounts.MAIN_NET_STAGING
     );
-    assertEquals(serviceKey, context.serviceKey());
+    assertEquals(SERVICE_KEY, context.serviceKey());
     assertEquals(tempDir, context.cacheDirectory());
     assertEquals(Duration.ofSeconds(15).toNanos(), context.minCheckStateDelayNanos());
     assertEquals(Duration.ofMinutes(5).toNanos(), context.maxCheckStateDelayNanos());
@@ -903,7 +964,105 @@ final class BaseDelegateServiceConfigTests {
 
     try (final var mintCache = config.createMintCache()) {
       assertNotNull(mintCache);
-      assertTrue(java.nio.file.Files.exists(tempDir.resolve("mints.bin")));
+      assertTrue(Files.exists(tempDir.resolve("mints.bin")));
+    }
+  }
+
+  @Test
+  void hikariPropertiesFilesBuildTheDatasource(@TempDir final Path tempDir) throws Exception {
+    // a negative initializationFailTimeout skips the pool's first connection attempt
+    final var base = Files.writeString(tempDir.resolve("base.properties"), """
+        dataSourceClassName=%s
+        initializationFailTimeout=-1
+        minimumIdle=0
+        poolName=first
+        """.formatted(UnconnectedDataSource.class.getName())
+    );
+    final var override = Files.writeString(tempDir.resolve("override.properties"), "poolName=glam-test-pool\n");
+    final var properties = minimalRpcProperties("");
+    properties.setProperty("cacheDirectory", tempDir.toString());
+    properties.setProperty("hikariPropertiesFiles", base + "," + override);
+    final var config = parseProperties(properties);
+
+    final var context = config.createServiceContext(
+        refusing(ExecutorService.class), SERVICE_KEY, GlamAccounts.MAIN_NET, GlamAccounts.MAIN_NET_STAGING
+    );
+    try (final var dataSource = assertInstanceOf(HikariDataSource.class, context.primaryDatasource())) {
+      assertEquals("glam-test-pool", dataSource.getPoolName());
+      assertEquals(UnconnectedDataSource.class.getName(), dataSource.getDataSourceClassName());
+    }
+  }
+
+  @Test
+  void aNullHikariListBuildsNoDatasource(@TempDir final Path tempDir) {
+    final var properties = minimalRpcProperties("");
+    properties.setProperty("cacheDirectory", tempDir.toString());
+    final var parsed = parseProperties(properties);
+    // the parser answers an empty list for an absent one, so only a direct construction holds null
+    final var config = new BaseDelegateServiceConfig(
+        parsed.glamStateKey(), parsed.signingServiceConfig(), parsed.solanaAccounts(),
+        parsed.formatter(), parsed.notifyClient(), parsed.cacheDirectory(),
+        parsed.rpcCaller(), parsed.sendClients(), parsed.feeProviders(),
+        parsed.websocketConfig(), parsed.websocketSubscribeBatchBytes(), parsed.websocketSingleSubscribeBudget(),
+        parsed.epochServiceConfig(), parsed.txMonitorConfig(),
+        parsed.accountFetcherConfig(), parsed.defensivePollingConfig(),
+        parsed.maxLamportPriorityFee(), parsed.warnFeePayerBalance(), parsed.minFeePayerBalance(),
+        parsed.minCheckStateDelay(), parsed.maxCheckStateDelay(), parsed.serviceBackoff(),
+        parsed.defaultCuBudgetMultiplier(), parsed.maxTransactionRetries(),
+        null
+    );
+
+    final var context = config.createServiceContext(
+        refusing(ExecutorService.class), SERVICE_KEY, GlamAccounts.MAIN_NET, GlamAccounts.MAIN_NET_STAGING
+    );
+    assertNull(context.primaryDatasource());
+  }
+
+  /// Named by the properties file above. HikariCP instantiates it by reflection, so it is public
+  /// and sits in an exported package.
+  public static final class UnconnectedDataSource implements DataSource {
+
+    @Override
+    public Connection getConnection() throws SQLException {
+      throw new SQLException("no connection may be attempted");
+    }
+
+    @Override
+    public Connection getConnection(final String username, final String password) throws SQLException {
+      return getConnection();
+    }
+
+    @Override
+    public PrintWriter getLogWriter() {
+      return null;
+    }
+
+    @Override
+    public void setLogWriter(final PrintWriter out) {
+    }
+
+    @Override
+    public void setLoginTimeout(final int seconds) {
+    }
+
+    @Override
+    public int getLoginTimeout() {
+      return 0;
+    }
+
+    @Override
+    public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+      throw new SQLFeatureNotSupportedException();
+    }
+
+    @Override
+    public <T> T unwrap(final Class<T> type) throws SQLException {
+      throw new SQLException("wraps nothing");
+    }
+
+    @Override
+    public boolean isWrapperFor(final Class<?> type) {
+      return false;
     }
   }
 }

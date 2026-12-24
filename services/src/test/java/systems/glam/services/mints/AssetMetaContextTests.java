@@ -3,9 +3,13 @@ package systems.glam.services.mints;
 import org.junit.jupiter.api.Test;
 import software.sava.core.accounts.PublicKey;
 import software.sava.core.accounts.meta.AccountMeta;
+import systems.comodal.jsoniter.JsonIterator;
+import systems.comodal.jsoniter.ValueType;
 import systems.glam.sdk.idl.programs.glam.config.gen.types.OracleSource;
 
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -38,6 +42,9 @@ final class AssetMetaContextTests {
     assertTrue(meta(-1).compareTo(meta(Integer.MAX_VALUE)) > 0);
     assertTrue(meta(0).compareTo(meta(-1)) < 0);
     assertTrue(meta(Integer.MAX_VALUE).compareTo(meta(-1)) < 0);
+    // the one priority that negation does not make positive
+    assertTrue(meta(Integer.MIN_VALUE).compareTo(meta(0)) > 0);
+    assertTrue(meta(Integer.MIN_VALUE).compareTo(meta(1)) > 0);
   }
 
   @Test
@@ -97,5 +104,36 @@ final class AssetMetaContextTests {
     assertEquals(0, metas[0].priority());
     assertEquals(OracleSource.PythPull, metas[1].oracleSource());
     assertEquals(1, metas[2].priority());
+  }
+
+  @Test
+  void theJsonCarriesEveryField() {
+    final var asset = PublicKey.fromBase58Encoded("So11111111111111111111111111111111111111112");
+    final var oracle = PublicKey.fromBase58Encoded("3m6i4RFWEDw2Ft4tFHPJtYgmpPe21k56M3FHeWYrgGBz");
+    final var meta = new AssetMetaContextRecord(
+        3, asset, AccountMeta.createRead(asset), 9,
+        oracle, AccountMeta.createRead(oracle),
+        OracleSource.PythLazer, 30, 2
+    );
+
+    final var fields = new HashMap<String, Object>();
+    JsonIterator.parse(meta.toJson()).testObject(fields, (context, buf, offset, len, ji) -> {
+          final var value = ji.whatIsNext() == ValueType.NUMBER ? (Object) ji.readInt() : ji.readString();
+          assertNull(context.put(new String(buf, offset, len), value), "a field is written twice");
+          return true;
+        }
+    );
+    assertEquals(
+        Map.of(
+            "index", 3,
+            "asset", "So11111111111111111111111111111111111111112",
+            "decimals", 9,
+            "oracle", "3m6i4RFWEDw2Ft4tFHPJtYgmpPe21k56M3FHeWYrgGBz",
+            "oracleSource", "PythLazer",
+            "priority", 2,
+            "maxAgeSeconds", 30
+        ),
+        fields
+    );
   }
 }

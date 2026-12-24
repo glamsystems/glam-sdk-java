@@ -333,6 +333,27 @@ final class MinGlamStateAccountMalformedTests {
     assertRefusedOnUpdateAsAtParse(prefixOffset, oneMoreThanRemaining(prefixOffset));
   }
 
+  /// The largest count its own prefix check lets through: only the keys it promises run past the
+  /// end of the account.
+  @Test
+  void externalPositionsPastTheEndAreRefusedOnUpdateAsAtParse() {
+    final int prefixOffset = externalPositionsCountOffset(MinGlamStateAccountTests.fixtureData());
+    final byte[] corrupt = corrupted(prefixOffset, oneMoreThanRemaining(prefixOffset) - 1);
+
+    final var atParse = assertThrows(
+        IndexOutOfBoundsException.class,
+        () -> MinGlamStateAccount.createRecord(GlamEnv.PRODUCTION, corrupt, SLOT)
+    );
+    final var witness = MinGlamStateAccount.createRecord(
+        GlamEnv.PRODUCTION, MinGlamStateAccountTests.fixtureData(), SLOT);
+    final var onUpdate = assertThrows(
+        IndexOutOfBoundsException.class,
+        () -> witness.createIfChanged(MinGlamStateAccountTests.accountInfo(SLOT + 1, corrupt))
+    );
+    assertEquals(atParse.getClass(), onUpdate.getClass());
+    assertEquals(atParse.getMessage(), onUpdate.getMessage());
+  }
+
   /// The first integration ACL's policy count, and its first policy's data length: the nested
   /// prefixes both walks iterate. Located with the generated parser, which also confirms the
   /// fixture still holds an ACL with a policy for these tests to corrupt.
