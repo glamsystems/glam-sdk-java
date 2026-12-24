@@ -34,7 +34,12 @@ public interface StateAccountClient {
     final var escrowAccount = GlamMintPDAs.glamEscrowPDA(glamAccounts.mintProgram(), stateAccount.mint());
 
     final var integrationAclMap = Arrays.stream(stateAccount.integrationAcls())
-        .collect(Collectors.toUnmodifiableMap(IntegrationAcl::integrationProgram, Function.identity()));
+        .collect(Collectors.toUnmodifiableMap(
+            IntegrationAcl::integrationProgram,
+            Function.identity(),
+            // the programs accept a protocol that any entry enables
+            (a, b) -> new IntegrationAcl(a.integrationProgram(), a.protocolsBitmask() | b.protocolsBitmask(), a.protocolPolicies())
+        ));
 
     final var delegateAcls = stateAccount.delegateAcls();
     final var delegatePermissions = HashMap.<PublicKey, Map<PublicKey, Map<Protocol, ProtocolPermissions>>>newHashMap(delegateAcls.length);

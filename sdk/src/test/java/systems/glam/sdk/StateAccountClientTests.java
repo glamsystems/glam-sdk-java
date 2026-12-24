@@ -425,6 +425,23 @@ final class StateAccountClientTests {
   }
 
   @Test
+  void anIntegrationListedTwiceEnablesWhatEitherEntryDoes() {
+    final var client = createClient(stateAccount(
+        0,
+        new IntegrationAcl[]{
+            acl(KAMINO_PROGRAM, Protocol.KAMINO_LENDING.protocolBitFlag()),
+            acl(KAMINO_PROGRAM, Protocol.KAMINO_VAULTS.protocolBitFlag())
+        },
+        new DelegateAcl[]{delegateAcl(DELEGATE, grant(KAMINO_PROGRAM, Protocol.KAMINO_LENDING.protocolBitFlag(), 8L))},
+        notifyAndSettle(NoticePeriodType.Soft, TimeUnit.Second)
+    ));
+    assertTrue(client.kaminoLendEnabled());
+    assertTrue(client.kaminoVaultsEnabled());
+    assertFalse(client.integrationEnabled(KAMINO_PROGRAM, Protocol.KAMINO_FARMS.protocolBitFlag()));
+    assertGranted(client, KAMINO_PROGRAM, Protocol.KAMINO_LENDING, 8L);
+  }
+
+  @Test
   void isDelegated() {
     final var state = defaultState();
     assertTrue(GlamAccountClient.isDelegated(state, DELEGATE));

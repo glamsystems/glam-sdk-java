@@ -14,10 +14,8 @@ import systems.glam.sdk.idl.programs.glam.staging.marginfi.gen.ExtMarginfiPDAs;
 import systems.glam.sdk.idl.programs.glam.staging.nt.gen.ExtNeutralPDAs;
 import systems.glam.sdk.idl.programs.glam.staging.orca.gen.ExtOrcaPDAs;
 import systems.glam.sdk.idl.programs.glam.staging.phoenix.gen.ExtPhoenixPDAs;
-import systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.DelegateAcl;
-import systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.IntegrationPermissions;
+import systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.*;
 import systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.ProtocolPermissions;
-import systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount;
 import systems.glam.sdk.idl.programs.glam.staging.registered_positions.gen.ExtRpiPDAs;
 
 import java.math.BigInteger;
@@ -114,27 +112,36 @@ final class GlamStagingAccountClientTests {
     final var jupiterAuthority = ExtJupiterPDAs.integrationAuthorityPDA(jupiter).publicKey();
     final var cases = List.of(
         new Case("price_loopscale_loans", client.priceLoopscaleLoans(solOracle, baseOracle),
-            loopscale, loopscaleAuthority, hex("6ab48ac15a03182a")),
+            loopscale, loopscaleAuthority, hex("6ab48ac15a03182a")
+        ),
         new Case("price_loopscale_strategies", client.priceLoopscaleStrategies(solOracle, baseOracle),
-            loopscale, loopscaleAuthority, hex("a934190b608a0aae")),
+            loopscale, loopscaleAuthority, hex("a934190b608a0aae")
+        ),
         new Case("price_loopscale_vault_positions", client.priceLoopscaleVaultPositions(solOracle, baseOracle, 3),
-            loopscale, loopscaleAuthority, hex("62e5639a5e8b7cdc03")),
+            loopscale, loopscaleAuthority, hex("62e5639a5e8b7cdc03")
+        ),
         new Case("price_orca_whirlpool_positions", client.priceOrcaWhirlpoolPositions(solOracle, baseOracle, 7),
             orca, ExtOrcaPDAs.integrationAuthorityPDA(orca).publicKey(),
-            hex("0351752205ee9ee807")),
+            hex("0351752205ee9ee807")
+        ),
         new Case("price_marginfi_accounts", client.priceMarginfiAccounts(solOracle, baseOracle),
             marginfi, ExtMarginfiPDAs.integrationAuthorityPDA(marginfi).publicKey(),
-            hex("92d7b4e7bfbc2aeb")),
+            hex("92d7b4e7bfbc2aeb")
+        ),
         new Case("price_phoenix_traders", client.pricePhoenixTraders(solOracle, baseOracle),
             phoenix, ExtPhoenixPDAs.integrationAuthorityPDA(phoenix).publicKey(),
-            hex("705ab12e91bfdbd5")),
+            hex("705ab12e91bfdbd5")
+        ),
         new Case("price_neutral_bundle_depositors", client.priceNeutralBundleDepositors(solOracle, baseOracle),
             neutral, ExtNeutralPDAs.integrationAuthorityPDA(neutral).publicKey(),
-            hex("ca5dcd1d25b47f66")),
+            hex("ca5dcd1d25b47f66")
+        ),
         new Case("price_jupiter_earn_positions", client.priceJupiterEarnPositions(solOracle, baseOracle),
-            jupiter, jupiterAuthority, hex("780a0a89913ca410")),
+            jupiter, jupiterAuthority, hex("780a0a89913ca410")
+        ),
         new Case("price_jupiter_borrow_positions", client.priceJupiterBorrowPositions(solOracle, baseOracle),
-            jupiter, jupiterAuthority, hex("37fb21375011129a"))
+            jupiter, jupiterAuthority, hex("37fb21375011129a")
+        )
     );
     for (final var priced : cases) {
       assertEquals(priced.extProgram, priced.ix.programId().publicKey(), priced.name);
@@ -306,15 +313,20 @@ final class GlamStagingAccountClientTests {
     return new IntegrationPermissions(STAGING.mintProgram(), new ProtocolPermissions[]{grant(Protocol.MINT, permission)});
   }
 
-  /// The real staging account with `delegateAcls` in place of its own.
-  private static StateAccountClient createStateAccountClient(final DelegateAcl... delegateAcls) {
-    final var state = StateAccount.read(STATE_KEY, Base64.getDecoder().decode(StateAccountFixture.BASE64.stripTrailing()));
+  private static StateAccount realStateAccount() {
+    return StateAccount.read(STATE_KEY, Base64.getDecoder().decode(StateAccountFixture.BASE64.stripTrailing()));
+  }
+
+  /// The real staging account with `integrationAcls` and `delegateAcls` in place of its own.
+  private static StateAccountClient createStateAccountClient(final IntegrationAcl[] integrationAcls,
+                                                             final DelegateAcl... delegateAcls) {
+    final var state = realStateAccount();
     final byte[] stateData = new StateAccount(
         state._address(), state.discriminator(), state.accountType(), state.enabled(), state.vault(), state.owner(),
         state.portfolioManagerName(), state.created(),
         state.baseAssetMint(), state.baseAssetDecimals(), state.baseAssetTokenProgram(),
         state.name(), state.timelockDuration(), state.timelockExpiresAt(),
-        state.mint(), state.assets(), state.integrationAcls(), delegateAcls,
+        state.mint(), state.assets(), integrationAcls, delegateAcls,
         state.externalPositions(), state.pricedProtocols(), state.params()
     ).write();
     return createClient().createStateAccountClient(new AccountInfo<>(
@@ -331,9 +343,12 @@ final class GlamStagingAccountClientTests {
     final var mintProgram = STAGING.mintProgram();
     final var kaminoProgram = STAGING.kaminoIntegrationProgram();
     final var client = createStateAccountClient(
+        realStateAccount().integrationAcls(),
         delegateAcl(protocolTwice, new IntegrationPermissions(mintProgram, new ProtocolPermissions[]{
-            grant(Protocol.MINT, 32L), grant(Protocol.MINT, 4L)
-        })),
+                grant(Protocol.MINT, 32L), grant(Protocol.MINT, 4L)
+            }
+            )
+        ),
         delegateAcl(
             programTwice,
             new IntegrationPermissions(kaminoProgram, new ProtocolPermissions[]{grant(Protocol.KAMINO_LENDING, 8L)}),
@@ -341,7 +356,8 @@ final class GlamStagingAccountClientTests {
             // an entry holding only a protocol bit the SDK does not know takes nothing away
             new IntegrationPermissions(kaminoProgram, new ProtocolPermissions[]{
                 new ProtocolPermissions(Protocol.KAMINO_FARMS.protocolBitFlag() << 1, 3L)
-            })
+            }
+            )
         ),
         delegateAcl(delegateTwice, new IntegrationPermissions(mintProgram, new ProtocolPermissions[]{grant(Protocol.MINT, 32L)})),
         delegateAcl(delegateTwice, new IntegrationPermissions(mintProgram, new ProtocolPermissions[]{grant(Protocol.MINT, 4L)}))
@@ -364,15 +380,27 @@ final class GlamStagingAccountClientTests {
     final var fulfill = Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(32L));
     final var others = Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(4L, 8L));
 
-    final var lastingLast = createStateAccountClient(lasting, expiring, delegateAcl(key(1), mintGrant(8L)));
+    final var lastingLast = createStateAccountClient(new IntegrationAcl[0], lasting, expiring, delegateAcl(key(1), mintGrant(8L)));
     assertFalse(lastingLast.delegateHasPermissions(key(1), fulfill));
     assertTrue(lastingLast.delegateHasPermissions(key(1), others));
 
-    final var expiringLast = createStateAccountClient(lasting, expiring);
+    final var expiringLast = createStateAccountClient(new IntegrationAcl[0], lasting, expiring);
     assertTrue(expiringLast.delegateHasPermissions(key(1), fulfill));
     assertFalse(expiringLast.delegateHasPermissions(
         key(1), Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(4L))
     ));
+  }
+
+  @Test
+  void anIntegrationListedTwiceEnablesWhatEitherEntryDoes() {
+    final var kaminoProgram = STAGING.kaminoIntegrationProgram();
+    final var client = createStateAccountClient(new IntegrationAcl[]{
+        new IntegrationAcl(kaminoProgram, Protocol.KAMINO_LENDING.protocolBitFlag(), new ProtocolPolicy[0]),
+        new IntegrationAcl(kaminoProgram, Protocol.KAMINO_VAULTS.protocolBitFlag(), new ProtocolPolicy[0])
+    });
+    assertTrue(client.kaminoLendEnabled());
+    assertTrue(client.kaminoVaultsEnabled());
+    assertFalse(client.integrationEnabled(kaminoProgram, Protocol.KAMINO_FARMS.protocolBitFlag()));
   }
 
   @Test
