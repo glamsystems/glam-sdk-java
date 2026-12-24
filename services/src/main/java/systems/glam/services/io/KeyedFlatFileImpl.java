@@ -6,12 +6,17 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.concurrent.locks.ReentrantLock;
 
+import static java.lang.System.Logger.Level.WARNING;
+
 final class KeyedFlatFileImpl<E extends SerDe> implements KeyedFlatFile<E> {
+
+  private static final System.Logger logger = System.getLogger(KeyedFlatFile.class.getName());
 
   private final int entrySize;
   /// Package-private so tests can assert the lock is released; a leaked lock
@@ -25,6 +30,17 @@ final class KeyedFlatFileImpl<E extends SerDe> implements KeyedFlatFile<E> {
     this.filePath = filePath;
     this.lock = new ReentrantLock();
     this.fileChannel = fileChannel;
+  }
+
+  static byte[] readEntries(final int entrySize, final Path filePath) throws IOException {
+    final byte[] data = Files.readAllBytes(filePath);
+    if (data.length % entrySize == 0) {
+      return data;
+    }
+    logger.log(WARNING, "Emptying {0}, which holds part of an entry.", filePath);
+    final byte[] none = new byte[0];
+    Files.write(filePath, none);
+    return none;
   }
 
   @Override

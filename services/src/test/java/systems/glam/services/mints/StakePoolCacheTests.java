@@ -22,8 +22,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -75,7 +77,9 @@ final class StakePoolCacheTests {
     return new AccountInfo<>(stateKey, new Context(1L, null), false, 0, program, BigInteger.ZERO, 0, data);
   }
 
-  private static AccountInfo<byte[]> poolAccount(final PublicKey program, final PublicKey stateKey, final PublicKey mintKey) {
+  private static AccountInfo<byte[]> poolAccount(final PublicKey program,
+                                                 final PublicKey stateKey,
+                                                 final PublicKey mintKey) {
     return poolAccount(program, stateKey, mintKey, StakePoolState.NEXT_EPOCH_FEE_OFFSET + 64);
   }
 
@@ -221,20 +225,21 @@ final class StakePoolCacheTests {
     final var running = new AtomicBoolean(false);
     final var heartbeat = new RecordingHeartbeat();
     try (final var started = initCache(tempDir, rpcCaller(program -> {
-      if (running.get()) {
-        fetched.add(program);
-        // the second pass is the last: leave through the sleep, not the heartbeat,
-        // so a missing tick fails the count below instead of hanging the loop
-        if (fetched.size() == 6) {
-          Thread.currentThread().interrupt();
-        } else if (fetched.size() > 6) {
-          // a loop that did not leave through its sleep: nothing else on this call path
-          // answers the interrupt, so end it through the failure exit and let the count fail
-          throw new IllegalStateException("polled past the interrupt");
-        }
-      }
-      return List.of();
-    }), heartbeat)) {
+          if (running.get()) {
+            fetched.add(program);
+            // the second pass is the last: leave through the sleep, not the heartbeat,
+            // so a missing tick fails the count below instead of hanging the loop
+            if (fetched.size() == 6) {
+              Thread.currentThread().interrupt();
+            } else if (fetched.size() > 6) {
+              // a loop that did not leave through its sleep: nothing else on this call path
+              // answers the interrupt, so end it through the failure exit and let the count fail
+              throw new IllegalStateException("polled past the interrupt");
+            }
+          }
+          return List.of();
+        }), heartbeat
+    )) {
       final var cache = started.cache();
       assertEquals(0, heartbeat.ticks(), "the cold-start fetch is initialisation, not a cycle");
       running.set(true);
@@ -263,16 +268,17 @@ final class StakePoolCacheTests {
     // the start-up persists both fetched programs through overwriteFile on its own thread,
     // and initCache fails here if that thread kept either file's lock
     try (final var started = initCache(tempDir, rpcCaller(program -> {
-      if (program.equals(multi)) {
-        // the short account is parsed around, not over; exactly the minimum is kept
-        return List.of(
-            poolAccount(multi, state1, mint1),
-            poolAccount(multi, key(3), key(9), StakePoolState.NEXT_EPOCH_FEE_OFFSET - 1),
-            poolAccount(multi, exactState, exactMint, StakePoolState.NEXT_EPOCH_FEE_OFFSET)
-        );
-      }
-      return program.equals(sanctumMulti) ? List.of(poolAccount(sanctumMulti, state2, mint2)) : List.of();
-    }))) {
+          if (program.equals(multi)) {
+            // the short account is parsed around, not over; exactly the minimum is kept
+            return List.of(
+                poolAccount(multi, state1, mint1),
+                poolAccount(multi, key(3), key(9), StakePoolState.NEXT_EPOCH_FEE_OFFSET - 1),
+                poolAccount(multi, exactState, exactMint, StakePoolState.NEXT_EPOCH_FEE_OFFSET)
+            );
+          }
+          return program.equals(sanctumMulti) ? List.of(poolAccount(sanctumMulti, state2, mint2)) : List.of();
+        })
+    )) {
       final var cache = started.cache();
       assertNotNull(cache.get(exactMint), "an account at exactly the minimum length is valid");
       final var context1 = cache.get(mint1);
@@ -304,8 +310,9 @@ final class StakePoolCacheTests {
 
       // nothing fetched for the single-validator sanctum program: its file stays empty
       assertEquals(0, Files.size(
-          FileUtils.resolveAccountPath(tempDir.resolve("pools"), POOLS.sanctumSingleValidatorStakePoolProgram())
-      ));
+              FileUtils.resolveAccountPath(tempDir.resolve("pools"), POOLS.sanctumSingleValidatorStakePoolProgram())
+          )
+      );
     }
   }
 
@@ -322,15 +329,17 @@ final class StakePoolCacheTests {
     try (final var first = initCache(tempDir, rpcCaller(program ->
         program.equals(multi)
             ? List.of(poolAccount(multi, state1, mint1), poolAccount(multi, state2, mint2))
-            : List.of()))) {
+            : List.of())
+    )) {
       assertNotNull(first.cache().get(mint1));
     }
 
     final var fetched = new ArrayList<PublicKey>();
     try (final var started = initCache(tempDir, rpcCaller(program -> {
-      fetched.add(program);
-      return List.of();
-    }))) {
+          fetched.add(program);
+          return List.of();
+        })
+    )) {
       final var cache = started.cache();
       assertFalse(fetched.contains(multi), "the persisted program must load from disk");
       final var context1 = cache.get(mint1);
@@ -341,6 +350,49 @@ final class StakePoolCacheTests {
       assertNotNull(context2);
       assertEquals(state2, context2.stateKey());
     }
+  }
+
+  @Test
+  void aFileWithPartOfAnEntryIsFetchedAgain(@TempDir final Path tempDir) throws Exception {
+    final var multi = POOLS.stakePoolProgram();
+    final var sanctumMulti = POOLS.sanctumMultiValidatorStakePoolProgram();
+    final var sanctumSingle = POOLS.sanctumSingleValidatorStakePoolProgram();
+    final var cacheDirectory = Files.createDirectories(tempDir.resolve("pools"));
+    final byte[] entry = new byte[StakePoolContext.BYTES];
+    StakePoolContext.createContext(multi, key(11), key(12)).write(entry, 0);
+
+    // part of an entry after a whole one, between two, and alone
+    final byte[] atTheEnd = Arrays.copyOf(entry, StakePoolContext.BYTES + PublicKey.PUBLIC_KEY_LENGTH + 1);
+    final byte[] between = new byte[2 * StakePoolContext.BYTES + 1];
+    System.arraycopy(entry, 0, between, 0, StakePoolContext.BYTES);
+    System.arraycopy(entry, 0, between, StakePoolContext.BYTES + 1, StakePoolContext.BYTES);
+    final var fileByProgram = Map.of(
+        multi, atTheEnd,
+        sanctumMulti, between,
+        sanctumSingle, new byte[]{1}
+    );
+    for (final var file : fileByProgram.entrySet()) {
+      Files.write(FileUtils.resolveAccountPath(cacheDirectory, file.getKey()), file.getValue());
+    }
+
+    final var fetched = new ArrayList<PublicKey>();
+    try (final var started = initCache(tempDir, rpcCaller(program -> {
+          fetched.add(program);
+          return program.equals(sanctumSingle) ? List.of() : List.of(poolAccount(program, key(14), program));
+        })
+    )) {
+      final var cache = started.cache();
+      assertEquals(fileByProgram.keySet(), Set.copyOf(fetched));
+      assertNull(cache.get(key(12)), "nothing of the file is served");
+      assertEquals(key(14), cache.get(multi).stateKey());
+      assertEquals(key(14), cache.get(sanctumMulti).stateKey());
+    }
+    for (final var program : List.of(multi, sanctumMulti)) {
+      final byte[] persisted = Files.readAllBytes(FileUtils.resolveAccountPath(cacheDirectory, program));
+      assertEquals(StakePoolContext.BYTES, persisted.length);
+      assertEquals(program, StakePoolContext.read(program, persisted, 0).mintKey());
+    }
+    assertEquals(0, Files.size(FileUtils.resolveAccountPath(cacheDirectory, sanctumSingle)));
   }
 
   @Test
@@ -387,7 +439,8 @@ final class StakePoolCacheTests {
     final var impl = started.cache();
     assertFlatFilesUnlocked(impl, "close must hand back the locks it took");
     assertThrows(RuntimeException.class, () -> impl.accept(poolAccount(multi, key(41), key(42))),
-        "an append to a closed flat file must fail loudly");
+        "an append to a closed flat file must fail loudly"
+    );
     assertFlatFilesUnlocked(impl, "the refused append must hand back its lock");
   }
 
@@ -401,18 +454,19 @@ final class StakePoolCacheTests {
     final var running = new java.util.concurrent.atomic.AtomicBoolean(false);
     final var refusing = new java.util.concurrent.atomic.AtomicBoolean(false);
     try (final var started = initCache(tempDir, rpcCaller(program -> {
-      if (refusing.get()) {
-        throw new IllegalStateException("the test is over");
-      }
-      polled.merge(program, 1, Integer::sum);
-      if (!running.get()) {
-        return List.of();
-      }
-      twoPasses.countDown();
-      // the pool only exists once the run loop is polling: finding it proves
-      // the loop routes results through accept, not that init already did
-      return program.equals(multi) ? List.of(poolAccount(multi, key(31), mint)) : List.of();
-    }))) {
+          if (refusing.get()) {
+            throw new IllegalStateException("the test is over");
+          }
+          polled.merge(program, 1, Integer::sum);
+          if (!running.get()) {
+            return List.of();
+          }
+          twoPasses.countDown();
+          // the pool only exists once the run loop is polling: finding it proves
+          // the loop routes results through accept, not that init already did
+          return program.equals(multi) ? List.of(poolAccount(multi, key(31), mint)) : List.of();
+        })
+    )) {
       final var cache = started.cache();
       polled.clear();
       assertNull(cache.get(mint));
@@ -430,7 +484,8 @@ final class StakePoolCacheTests {
         final var counted = Map.copyOf(polled);
         Thread.sleep(150L);
         assertTrue(polled.values().stream().allMatch(count -> count < 40),
-            () -> "the poll loop is spinning: " + polled + " after " + counted);
+            () -> "the poll loop is spinning: " + polled + " after " + counted
+        );
 
         runner.interrupt();
         Workers.joinWithin(runner, "the poll loop must stop on its interrupt");

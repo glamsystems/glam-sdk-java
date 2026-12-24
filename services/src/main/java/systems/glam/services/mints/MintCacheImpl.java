@@ -5,7 +5,6 @@ import software.sava.core.accounts.SolanaAccounts;
 import systems.glam.services.io.KeyedFlatFile;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
@@ -22,7 +21,7 @@ final class MintCacheImpl implements MintCache {
   static void loadFromFile(final SolanaAccounts solanaAccounts,
                            final Path cacheFile,
                            final Map<PublicKey, MintContext> mintMap) throws IOException {
-    final byte[] data = Files.readAllBytes(cacheFile);
+    final byte[] data = KeyedFlatFile.readEntries(MintContext.BYTES, cacheFile);
     for (int offset = 0; offset < data.length; ) {
       final var mintKey = PublicKey.readPubKey(data, offset);
       offset += PublicKey.PUBLIC_KEY_LENGTH;

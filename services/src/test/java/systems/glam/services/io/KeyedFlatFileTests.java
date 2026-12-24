@@ -3,6 +3,7 @@ package systems.glam.services.io;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import software.sava.idl.clients.core.gen.SerDe;
+import systems.glam.services.tests.LogCapture;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -15,6 +16,7 @@ import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.logging.Level;
 import java.util.stream.IntStream;
 
 import static java.nio.file.StandardOpenOption.*;
@@ -496,6 +498,25 @@ final class KeyedFlatFileTests {
         assertEquals(1, file.deleteEntry(Entry.keyBytes(1), null));
         assertEquals(List.of(new Entry(2, 22)), readEntries(filePath));
       }
+    }
+  }
+
+  @Test
+  void readEntriesEmptiesAFileWithPartOfAnEntryAndSaysSo(@TempDir final Path tempDir) throws Exception {
+    final var filePath = tempDir.resolve("entries.dat");
+    final byte[] entries = new byte[2 * ENTRY_SIZE];
+    new Entry(1, 11).write(entries, 0);
+    new Entry(2, 22).write(entries, ENTRY_SIZE);
+    try (final var log = LogCapture.attach(KeyedFlatFile.class.getName())) {
+      Files.write(filePath, entries);
+      assertArrayEquals(entries, KeyedFlatFile.readEntries(ENTRY_SIZE, filePath));
+      assertArrayEquals(entries, Files.readAllBytes(filePath));
+      assertEquals(List.of(), log.messages());
+
+      Files.write(filePath, new byte[]{3, 0, 0}, APPEND);
+      assertArrayEquals(new byte[0], KeyedFlatFile.readEntries(ENTRY_SIZE, filePath));
+      assertEquals(0, Files.size(filePath));
+      log.assertLogged(Level.WARNING, filePath.toString());
     }
   }
 

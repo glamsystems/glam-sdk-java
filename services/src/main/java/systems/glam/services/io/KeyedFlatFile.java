@@ -27,6 +27,12 @@ public interface KeyedFlatFile<E extends SerDe> extends AutoCloseable {
     }
   }
 
+  /// The entries of a file. One that holds part of an entry is emptied and answers none: whatever
+  /// follows the part is misaligned, and nothing in the file tells where the part is.
+  static byte[] readEntries(final int entrySize, final Path filePath) throws IOException {
+    return KeyedFlatFileImpl.readEntries(entrySize, filePath);
+  }
+
   Path filePath();
 
   void appendEntry(final E entry);

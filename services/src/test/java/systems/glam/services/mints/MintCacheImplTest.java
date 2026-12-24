@@ -8,13 +8,18 @@ import software.sava.core.accounts.meta.AccountMeta;
 import software.sava.core.encoding.ByteUtil;
 import systems.glam.services.io.KeyedFlatFile;
 import systems.glam.services.io.KeyedFlatFileTestProbe;
+import systems.glam.services.tests.LogCapture;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.logging.Level;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.jupiter.api.Assertions.*;
@@ -173,7 +178,8 @@ final class MintCacheImplTest {
       for (int done = 0; done < numConcurrentWrites; ++done) {
         final int finishedSoFar = done;
         assertTrue(finished.tryAcquire(FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
-            () -> "no writer finished inside the deadline after " + finishedSoFar + " of " + numConcurrentWrites);
+            () -> "no writer finished inside the deadline after " + finishedSoFar + " of " + numConcurrentWrites
+        );
       }
       executor.shutdown();
       assertTrue(executor.awaitTermination(FIXTURE_DEADLINE_MILLIS, MILLISECONDS), "a writer outlived its task");
@@ -232,6 +238,64 @@ final class MintCacheImplTest {
     }
   }
 
+  private static byte[] entry(final int decimals, final int... firstMintBytes) {
+    final byte[] mint = new byte[PublicKey.PUBLIC_KEY_LENGTH];
+    Arrays.fill(mint, (byte) 7);
+    for (int i = 0; i < firstMintBytes.length; ++i) {
+      mint[i] = (byte) firstMintBytes[i];
+    }
+    final byte[] entry = new byte[MintContext.BYTES];
+    MintContext.createContext(SOLANA_ACCOUNTS, PublicKey.createPubKey(mint), decimals, SOLANA_ACCOUNTS.tokenProgram())
+        .write(entry, 0);
+    return entry;
+  }
+
+  private static byte[] concat(final byte[]... parts) {
+    final var out = new ByteArrayOutputStream();
+    for (final byte[] part : parts) {
+      out.writeBytes(part);
+    }
+    return out.toByteArray();
+  }
+
+  /// A process that died while it wrote leaves the part at the end. Earlier releases could append
+  /// whole entries after it, and a cut mint can then be read with bytes of the next entry.
+  @Test
+  void aFileWithPartOfAnEntryIsDroppedAndRebuilt(@TempDir final Path tempDir) throws Exception {
+    final byte[] first = entry(6, 1);
+    final byte[] cut = entry(6, 2);
+    // its first bytes pass for the decimals and the token program of the cut entry
+    final byte[] next = entry(6, 9, 0);
+    final byte[] last = entry(6, 8, 8);
+    final byte[] mintOnly = Arrays.copyOf(cut, PublicKey.PUBLIC_KEY_LENGTH);
+    final byte[] withoutProgram = Arrays.copyOf(cut, MintContext.BYTES - 1);
+    final var cutMint = PublicKey.readPubKey(cut, 0);
+    final var cutContext = MintContext.createContext(SOLANA_ACCOUNTS, cutMint, 6, SOLANA_ACCOUNTS.tokenProgram());
+
+    int i = 0;
+    for (final byte[] contents : List.of(
+        concat(first, new byte[]{2}),
+        concat(first, withoutProgram),
+        concat(first, mintOnly, next),
+        concat(first, mintOnly, next, last),
+        concat(first, withoutProgram, next, last)
+    )) {
+      final var cacheFile = Files.write(tempDir.resolve(i++ + ".dat"), contents);
+      try (final var log = LogCapture.attach(KeyedFlatFile.class.getName());
+           final var cache = MintCache.createCache(SOLANA_ACCOUNTS, cacheFile)) {
+        assertNull(cache.get(cutMint));
+        assertNull(cache.get(PublicKey.readPubKey(first, 0)));
+        log.assertLogged(Level.WARNING, cacheFile.toString());
+        assertSame(cutContext, cache.setGet(cutContext));
+      }
+      assertArrayEquals(cut, Files.readAllBytes(cacheFile));
+
+      try (final var cache = MintCache.createCache(SOLANA_ACCOUNTS, cacheFile)) {
+        assertEquals(cutContext, cache.get(cutMint));
+      }
+    }
+  }
+
   @Test
   void aDeleteOnlyReportsTheEntryItActuallyRemovedFromDisk(@TempDir final Path tempDir) {
     final var mintKey = PublicKey.fromBase58Encoded("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
@@ -258,7 +322,8 @@ final class MintCacheImplTest {
     cache.close();
     // the close must release the underlying channel; persisting to it afterwards fails
     assertThrows(RuntimeException.class,
-        () -> cache.setGet(new MintContext(AccountMeta.createRead(mintKey2), 9, 1, SOLANA_ACCOUNTS.readToken2022Program())));
+        () -> cache.setGet(new MintContext(AccountMeta.createRead(mintKey2), 9, 1, SOLANA_ACCOUNTS.readToken2022Program()))
+    );
   }
 
   @Test

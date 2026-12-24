@@ -18,7 +18,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -93,26 +93,19 @@ public interface StakePoolCache extends Runnable, AutoCloseable {
             for (final var entry : stakePoolFileChannelByProgram.entrySet()) {
               final var stakePoolProgram = entry.getKey();
               final var stakePoolFileChannel = entry.getValue();
-              final byte[] data = Files.readAllBytes(stakePoolFileChannel.filePath());
+              final byte[] data = KeyedFlatFile.readEntries(StakePoolContext.BYTES, stakePoolFileChannel.filePath());
               if (data.length == 0) {
                 final var stateAccounts = stakePoolCache.fetchStateAccounts(stakePoolProgram);
-                byte[] flatFileData = new byte[stateAccounts.size() * StakePoolContext.BYTES];
-                int i = 0;
+                final var stakePoolContexts = new ArrayList<StakePoolContext>(stateAccounts.size());
                 for (final var accountInfo : stateAccounts) {
-                  final int length = accountInfo.data().length;
-                  if (length < StakePoolState.NEXT_EPOCH_FEE_OFFSET) {
+                  if (accountInfo.data().length < StakePoolState.NEXT_EPOCH_FEE_OFFSET) {
                     continue;
                   }
                   final var stakePoolContext = StakePoolContext.read(accountInfo);
                   stakePoolContextByMint.put(stakePoolContext.mintKey(), stakePoolContext);
-                  i += stakePoolContext.write(flatFileData, i);
+                  stakePoolContexts.add(stakePoolContext);
                 }
-                if (i > 0) {
-                  if (i < flatFileData.length) {
-                    flatFileData = Arrays.copyOfRange(flatFileData, 0, i);
-                  }
-                  stakePoolFileChannel.overwriteFile(flatFileData);
-                }
+                stakePoolFileChannel.writeEntries(stakePoolContexts);
               } else {
                 for (int i = 0; i < data.length; i += StakePoolContext.BYTES) {
                   final var stakePoolContext = StakePoolContext.read(stakePoolProgram, data, i);
