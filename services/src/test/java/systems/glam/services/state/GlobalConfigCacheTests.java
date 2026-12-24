@@ -29,12 +29,13 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Collectors;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -679,6 +680,14 @@ final class GlobalConfigCacheTests {
     assertFalse(cache.lock.isWriteLockedByCurrentThread(), "accept must release the write lock");
   }
 
+  /// A write lock this thread still holds would block the worker it is about to join for good:
+  /// waiting for the lock ignores an interrupt.
+  private static void releaseWriteLock(final GlobalConfigCacheImpl cache) {
+    while (cache.lock.isWriteLockedByCurrentThread()) {
+      cache.lock.writeLock().unlock();
+    }
+  }
+
   @Test
   void queryHelpers(@TempDir final Path tempDir) {
     final var cache = createCache(tempDir);
@@ -960,8 +969,97 @@ final class GlobalConfigCacheTests {
     cache.accept(accountInfo(before.slot(), configProgram, changed));
     assertSame(before, cache.globalConfigUpdate());
     // changed data from the wrong owner: ignored
-    cache.accept(accountInfo(before.slot() + 10, PublicKey.NONE, changed));
+    cache.accept(accountInfo(before.slot() + 20, PublicKey.NONE, changed));
     assertSame(before, cache.globalConfigUpdate());
+  }
+
+  @Test
+  void aConfigSeenAgainIsNotReplacedByAnOlderOne(@TempDir final Path tempDir) throws IOException {
+    final var cache = createCache(tempDir);
+    final var before = cache.globalConfigUpdate();
+    final var configProgram = GlamAccounts.MAIN_NET.configProgram();
+    final var persistedPath = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
+    Files.delete(persistedPath);
+
+    // the same config at a newer slot is no new config: same update, nothing persisted
+    cache.accept(accountInfo(before.slot() + 10, configProgram, globalConfigData));
+    assertSame(before, cache.globalConfigUpdate());
+    assertFalse(Files.exists(persistedPath), "an unchanged config must not be persisted again");
+    assertUnlocked(cache);
+
+    // a late delivery from before that slot, or from that slot, cannot replace it
+    for (final long slot : new long[]{before.slot() + 5, before.slot() + 10}) {
+      cache.accept(accountInfo(slot, configProgram, withBaseFeeBumped(1)));
+      assertSame(before, cache.globalConfigUpdate());
+    }
+
+    // a change after it is accepted
+    cache.accept(accountInfo(before.slot() + 11, configProgram, withBaseFeeBumped(2)));
+    assertEquals(before.slot() + 11, cache.globalConfigUpdate().slot());
+    assertArrayEquals(withBaseFeeBumped(2), cache.globalConfigUpdate().data());
+  }
+
+  @Test
+  void aConfigThatCannotBeReadDoesNotHoldBackAnUpdate(@TempDir final Path tempDir) {
+    final var cache = createCache(tempDir);
+    final long slot = cache.globalConfigUpdate().slot();
+    final var configProgram = GlamAccounts.MAIN_NET.configProgram();
+    cache.accept(accountInfo(slot + 10, configProgram, withBaseFeeBumped(1)));
+
+    final byte[] cutShort = Arrays.copyOf(withBaseFeeBumped(3), globalConfigData.length / 2);
+    assertThrows(RuntimeException.class, () -> cache.accept(accountInfo(slot + 30, configProgram, cutShort)));
+    assertEquals(slot + 10, cache.globalConfigUpdate().slot());
+    assertUnlocked(cache);
+
+    // neither a config from before that slot nor a readable one from that slot is held back
+    cache.accept(accountInfo(slot + 20, configProgram, withBaseFeeBumped(2)));
+    assertEquals(slot + 20, cache.globalConfigUpdate().slot());
+    cache.accept(accountInfo(slot + 30, configProgram, withBaseFeeBumped(3)));
+    assertEquals(slot + 30, cache.globalConfigUpdate().slot());
+
+    // which holds back what is older than itself
+    cache.accept(accountInfo(slot + 25, configProgram, withBaseFeeBumped(4)));
+    assertEquals(slot + 30, cache.globalConfigUpdate().slot());
+  }
+
+  @Test
+  void aForeignCopyOfTheConfigDoesNotHoldBackAnUpdate(@TempDir final Path tempDir) {
+    final var cache = createCache(tempDir);
+    final var before = cache.globalConfigUpdate();
+
+    cache.accept(accountInfo(before.slot() + 10, PublicKey.NONE, globalConfigData));
+    assertSame(before, cache.globalConfigUpdate());
+
+    cache.accept(accountInfo(before.slot() + 5, GlamAccounts.MAIN_NET.configProgram(), withBaseFeeBumped(1)));
+    assertEquals(before.slot() + 5, cache.globalConfigUpdate().slot());
+  }
+
+  /// The delivery that waits carries the bytes the cache held when it arrived, and a change from
+  /// an older slot is installed ahead of it: the cache must end on the newer slot's config.
+  @Test
+  void theNewestSlotWinsWhateverIsInstalledWhileItWaits(@TempDir final Path tempDir) throws Exception {
+    final var cache = createCache(tempDir);
+    final var before = cache.globalConfigUpdate();
+    final var configProgram = GlamAccounts.MAIN_NET.configProgram();
+    final var delivery = new FutureTask<Void>(
+        () -> cache.accept(accountInfo(before.slot() + 10, configProgram, globalConfigData)), null
+    );
+    final var worker = new Thread(delivery, "global-config-delivery");
+    cache.lock.writeLock().lock();
+    try {
+      worker.start();
+      awaitTrue("the delivery waits for the lock or is done", () -> cache.lock.hasQueuedThread(worker) || delivery.isDone());
+      cache.accept(accountInfo(before.slot() + 5, configProgram, withBaseFeeBumped(1)));
+      assertEquals(before.slot() + 5, cache.globalConfigUpdate().slot());
+      assertEquals(1, cache.lock.getWriteHoldCount(), "accept must release its own hold");
+    } finally {
+      releaseWriteLock(cache);
+      Workers.joinWithin(worker, "the delivery must return once the lock is free");
+    }
+    assertDoesNotThrow(() -> delivery.get(), "accept threw");
+
+    assertArrayEquals(globalConfigData, cache.globalConfigUpdate().data());
+    assertEquals(before.slot() + 10, cache.globalConfigUpdate().slot());
   }
 
   @Test
@@ -1035,6 +1133,11 @@ final class GlobalConfigCacheTests {
         )
     ));
     // which release their read lock on the invalidated miss as on any other
+    assertUnlocked(cache);
+
+    // updates keep arriving after an invalidation, and do not bring the cache back
+    cache.accept(accountInfo(before.slot() + 2, configProgram, withBaseFeeBumped(1)));
+    assertNull(cache.globalConfig());
     assertUnlocked(cache);
   }
 
@@ -1654,10 +1757,11 @@ final class GlobalConfigCacheTests {
     // a zero delay makes every wait lapse at once; the third refresh request
     // interrupts the loop, whose wait then throws before that cycle completes
     final var fetcher = refreshCountingFetcher(consumerQueues, call -> {
-      if (call == 3) {
-        Thread.currentThread().interrupt();
-      }
-    });
+          if (call == 3) {
+            Thread.currentThread().interrupt();
+          }
+        }
+    );
     final var cache = createCache(tempDir, fetcher, Duration.ZERO, heartbeat);
 
     // on its own thread: a loop that stops re-queuing -- a lapsed delay no longer
@@ -1681,12 +1785,13 @@ final class GlobalConfigCacheTests {
     // the second refresh request finds the cache invalidated, as a rejected
     // replacement would leave it: the loop must return, not count a cycle
     final var fetcher = refreshCountingFetcher(consumerQueues, call -> {
-      if (call == 2) {
-        final var cache = cacheRef.get();
-        cache.globalConfigUpdate = null;
-        cache.assetMetaMap = null;
-      }
-    });
+          if (call == 2) {
+            final var cache = cacheRef.get();
+            cache.globalConfigUpdate = null;
+            cache.assetMetaMap = null;
+          }
+        }
+    );
     final var cache = createCache(tempDir, fetcher, Duration.ZERO, heartbeat);
     cacheRef.set(cache);
 
@@ -1702,7 +1807,8 @@ final class GlobalConfigCacheTests {
 
   /// Bounded by the house fixture deadline, which sits inside the mutation watchdog's
   /// budget: a condition that never comes fails here rather than racing the watchdog.
-  private static void awaitTrue(final String what, final java.util.function.BooleanSupplier condition) throws InterruptedException {
+  private static void awaitTrue(final String what,
+                                final java.util.function.BooleanSupplier condition) throws InterruptedException {
     final long deadline = System.nanoTime()
         + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Workers.FIXTURE_DEADLINE_MILLIS);
     while (!condition.getAsBoolean()) {
@@ -1758,6 +1864,7 @@ final class GlobalConfigCacheTests {
       assertNull(cache.globalConfig());
       assertUnlocked(cache);
     } finally {
+      releaseWriteLock(cache);
       runner.interrupt();
       runner.join(Workers.FIXTURE_DEADLINE_MILLIS);
     }
@@ -1799,6 +1906,7 @@ final class GlobalConfigCacheTests {
       assertFalse(runner.isAlive(), "the interrupt must end the parked loop");
       assertUnlocked(cache);
     } finally {
+      releaseWriteLock(cache);
       runner.interrupt();
       runner.join(Workers.FIXTURE_DEADLINE_MILLIS);
     }
@@ -1843,7 +1951,8 @@ final class GlobalConfigCacheTests {
       } catch (final InterruptedException e) {
         Thread.currentThread().interrupt();
       }
-    }, "global-config-timed-waiter");
+    }, "global-config-timed-waiter"
+    );
     timedWaiter.start();
     Workers.joinWithin(timedWaiter, "an unchanged config must end the timed wait on its own budget");
     assertSame(current, timedOut.get());
@@ -1858,7 +1967,8 @@ final class GlobalConfigCacheTests {
       } catch (final InterruptedException e) {
         Thread.currentThread().interrupt();
       }
-    }, "global-config-waiter");
+    }, "global-config-waiter"
+    );
     waiter.start();
     // the waiter is stopped unconditionally: a failed assertion must not leave it parked on
     // its 30s budget in the PIT minion that runs the next mutant
@@ -1872,6 +1982,7 @@ final class GlobalConfigCacheTests {
       assertNotNull(seen.get());
       assertEquals(newSlot, seen.get().slot());
     } finally {
+      releaseWriteLock(cache);
       waiter.interrupt();
       waiter.join(Workers.FIXTURE_DEADLINE_MILLIS);
     }
@@ -1922,7 +2033,8 @@ final class GlobalConfigCacheTests {
     accounts.add(null);
     // an empty-data account is a miss, not a mint
     accounts.add(new AccountInfo<>(msol, new Context(1L, null), false, 0,
-        SolanaAccounts.MAIN_NET.tokenProgram(), BigInteger.ZERO, 0, new byte[0]));
+        SolanaAccounts.MAIN_NET.tokenProgram(), BigInteger.ZERO, 0, new byte[0]
+    ));
     accounts.add(mintAccount(usdc, 6));
     cache.accept(
         accounts,
@@ -1954,8 +2066,9 @@ final class GlobalConfigCacheTests {
 
     // a mint that disagrees with the config invalidates the cache loudly
     final var mismatch = assertThrows(IllegalStateException.class, () -> cache.accept(
-        List.of(mintAccount(SolanaAccounts.MAIN_NET.wrappedSolTokenMint(), 2)), Map.of()
-    ));
+            List.of(mintAccount(SolanaAccounts.MAIN_NET.wrappedSolTokenMint(), 2)), Map.of()
+        )
+    );
     assertTrue(mismatch.getMessage().contains("GlobalConfig decimals for Asset does not match Mint"), mismatch::getMessage);
     assertNull(cache.globalConfig());
     assertUnlocked(cache);

@@ -49,6 +49,11 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
   private final Set<GlobalConfigListener> listeners;
   private final LoopHeartbeat heartbeat;
 
+  /// The newest slot a valid config was seen at, guarded by the write lock. A config seen again
+  /// moves it past the slot of [#globalConfigUpdate], so that a late delivery from in between
+  /// cannot bring an older config back.
+  private long latestSlot;
+
   volatile GlobalConfigUpdate globalConfigUpdate;
   volatile Map<PublicKey, AssetMetaContext[]> assetMetaMap;
 
@@ -75,6 +80,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
     this.writeLock = lock.writeLock();
     this.invalidGlobalConfig = writeLock.newCondition();
     this.newGlobalConfig = writeLock.newCondition();
+    this.latestSlot = globalConfigUpdate.slot();
     this.globalConfigUpdate = globalConfigUpdate;
     this.assetMetaMap = assetMetaMap;
     this.listeners = ConcurrentHashMap.newKeySet();
@@ -685,25 +691,17 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
 
   @Override
   public void accept(final AccountInfo<byte[]> accountInfo) {
-    var globalConfigUpdate = this.globalConfigUpdate;
-    if (globalConfigUpdate == null) {
-      return;
-    }
+    final long slot = accountInfo.context().slot();
     final byte[] data = accountInfo.data();
-    if (Arrays.equals(data, globalConfigUpdate.data())) {
-      return;
-    }
     writeLock.lock();
     try {
-      globalConfigUpdate = this.globalConfigUpdate;
-      if (globalConfigUpdate == null || Arrays.equals(data, globalConfigUpdate.data())) {
+      final var previousConfigUpdate = this.globalConfigUpdate;
+      if (previousConfigUpdate == null || Long.compareUnsigned(slot, latestSlot) <= 0) {
         return;
       }
-      final long slot = accountInfo.context().slot();
       if (checkAccount(configProgram, accountInfo.owner(), slot, accountInfo.pubKey(), data)) {
-        final var previousConfigUpdate = this.globalConfigUpdate;
-        final long previousSlot = previousConfigUpdate.slot();
-        if (Long.compareUnsigned(slot, previousSlot) <= 0 || Arrays.equals(data, previousConfigUpdate.data())) {
+        if (Arrays.equals(data, previousConfigUpdate.data())) {
+          latestSlot = slot;
           return;
         }
 
@@ -723,6 +721,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
           this.assetMetaMap = null;
           this.invalidGlobalConfig.signalAll();
         } else {
+          this.latestSlot = slot;
           this.assetMetaMap = assetMetaMap;
           this.globalConfigUpdate = new GlobalConfigUpdate(slot, assetMetaContexts, data);
           persistGlobalConfig(globalConfigFilePath, data);
