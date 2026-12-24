@@ -1,5 +1,20 @@
 # Changelog
 
+## [25.27.0](https://github.com/glamsystems/glam-sdk-java/compare/25.26.0...25.27.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **services:** `BatchSqlExecutor.awaitBatchComplete()` is gone, with no replacement. An implementation that overrides it must drop the override.
+
+### Bug Fixes
+
+* **sdk:** give a derived account its derivation whatever its role label ([6e14b52](https://github.com/glamsystems/glam-sdk-java/commit/6e14b52639c6f6927a9b2fc56f09d89a3934cce6))
+* **services:** escape the text in FormatUtil's reports ([a13d7f9](https://github.com/glamsystems/glam-sdk-java/commit/a13d7f9143c04b40fdad4d3bcecd006d12258db2))
+* **services:** make the account-limit page valid JSON ([c4bf18a](https://github.com/glamsystems/glam-sdk-java/commit/c4bf18a62c4016584eeeee1692e041c48c232f17))
+* **services:** name the failed instruction's program by its address ([3dec7b3](https://github.com/glamsystems/glam-sdk-java/commit/3dec7b39105c3beb5493460a7e6435a264e552e2))
+* **services:** remove BatchSqlExecutor.awaitBatchComplete() ([9627ba0](https://github.com/glamsystems/glam-sdk-java/commit/9627ba0df66bdb0d8207834da27d12270272495a))
+
 ## [25.26.0](https://github.com/glamsystems/glam-sdk-java/compare/25.25.0...25.26.0) (2026-12-08)
 
 
