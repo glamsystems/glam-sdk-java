@@ -219,9 +219,20 @@ final class FormatUtilTests {
     assertTrue(unsigned.contains("\"sig\": null"), unsigned);
     final var absent = FormatUtil.formatTransactionResult(result(null, null, null));
     assertTrue(absent.contains("\"sig\": null"), absent);
-    // the fee is rendered as a plain decimal with trailing zeros stripped,
-    // and the whole block is indented one space
+    // the whole block is indented one space
     assertTrue(unsigned.startsWith(" "), unsigned);
+  }
+
+  /// Solana charges 5,000 lamports per required signature. The transaction needs three and bids no
+  /// priority fee, so 15,000 lamports: written in SOL as a plain decimal, no exponent, no trailing zeros.
+  @Test
+  void theFeeIsAPlainDecimalInSol() {
+    assertEquals(3, transaction().numSigners());
+    final var succeeded = FormatUtil.formatTransactionResult(result(null, null, null));
+    assertTrue(succeeded.contains("\"fee\": 0.000015,"), succeeded);
+    final var failed = FormatUtil.formatTransactionResult(
+        result(software.sava.services.solana.transactions.TransactionResult.EXPIRED, null, null));
+    assertTrue(failed.contains("\"fee\": 0.000015,"), failed);
   }
 
   @Test

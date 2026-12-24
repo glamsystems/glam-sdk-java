@@ -20,7 +20,7 @@ public record AssetMetaContextRecord(int index,
     final int oPriority = o.priority();
     final int byPriority;
     if (this.priority < 0) {
-      byPriority = oPriority < 0 ? Integer.compare(-this.priority, -oPriority) : 1;
+      byPriority = Integer.compare(oPriority, this.priority);
     } else if (oPriority < 0) {
       byPriority = -1;
     } else {

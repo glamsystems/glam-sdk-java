@@ -49,7 +49,6 @@ import java.net.http.WebSocket;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Consumer;
 
@@ -463,8 +462,7 @@ public record BaseDelegateServiceConfig(PublicKey glamStateKey,
 
     private void setDefaults() {
       if (notifyClient == null) {
-        final var noop = List.<CompletableFuture<String>>of();
-        notifyClient = _ -> noop;
+        notifyClient = createNotifyClient(List.of());
       }
       if (sendClients == null) {
         sendClients = rpcClients;

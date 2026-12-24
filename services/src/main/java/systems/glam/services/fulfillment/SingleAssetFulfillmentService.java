@@ -168,47 +168,23 @@ final class SingleAssetFulfillmentService extends BaseFulfillmentService {
 
   private BigDecimal compareAndSet(final RedemptionSummary redemptionSummary) {
     final long slot = redemptionSummary.slot();
-    for (RedemptionSummary previous = this.redemptionSummary.get(), witness; ; ) {
-      if (previous == null) {
-        witness = this.redemptionSummary.compareAndExchange(null, redemptionSummary);
-        if (witness == null) {
-          return BigDecimal.ZERO;
-        } else {
-          previous = witness;
-        }
-      } else if (Long.compareUnsigned(slot, previous.slot()) > 0) {
-        witness = this.redemptionSummary.compareAndExchange(previous, redemptionSummary);
-        if (witness == previous) {
-          return previous.outstandingShares();
-        } else {
-          previous = witness;
-        }
-      } else {
-        return null;
-      }
+    final var previous = this.redemptionSummary.getAndUpdate(current ->
+        current == null || Long.compareUnsigned(slot, current.slot()) > 0 ? redemptionSummary : current
+    );
+    if (previous == null) {
+      return BigDecimal.ZERO;
     }
+    return Long.compareUnsigned(slot, previous.slot()) > 0 ? previous.outstandingShares() : null;
   }
 
   private long compareAndSet(final TokenBalance tokenBalance) {
     final long slot = tokenBalance.slot();
-    for (TokenBalance previous = this.baseAssetTokenBalance.get(), witness; ; ) {
-      if (previous == null) {
-        witness = this.baseAssetTokenBalance.compareAndExchange(null, tokenBalance);
-        if (witness == null) {
-          return 0;
-        } else {
-          previous = witness;
-        }
-      } else if (Long.compareUnsigned(slot, previous.slot()) > 0) {
-        witness = this.baseAssetTokenBalance.compareAndExchange(previous, tokenBalance);
-        if (witness == previous) {
-          return previous.amount();
-        } else {
-          previous = witness;
-        }
-      } else {
-        return -1;
-      }
+    final var previous = this.baseAssetTokenBalance.getAndUpdate(current ->
+        current == null || Long.compareUnsigned(slot, current.slot()) > 0 ? tokenBalance : current
+    );
+    if (previous == null) {
+      return 0;
     }
+    return Long.compareUnsigned(slot, previous.slot()) > 0 ? previous.amount() : -1;
   }
 }

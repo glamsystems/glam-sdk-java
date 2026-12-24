@@ -97,7 +97,7 @@ public final class FormatUtil {
     final int cuBudget = transactionResult.cuBudget();
     final long cuPrice = transactionResult.cuPrice();
     final long lamportsFee = transactionResult.totalFeeLamports();
-    final var solFee = LamportDecimal.toBigDecimal(lamportsFee).stripTrailingZeros();
+    final var solFee = LamportDecimal.toBigDecimal(lamportsFee);
     // a size refusal for instructions no v1 transaction can encode carries no transaction at all
     final var transaction = transactionResult.transaction();
     final int size = transaction == null ? 0 : transaction.size();
@@ -134,12 +134,13 @@ public final class FormatUtil {
           encodedTransaction
       ));
       // an instruction error comes from a simulation or a send, so its result always carries the transaction
-      if (error instanceof TransactionError.InstructionError(final int index, final var ixError)) {
+      if (error instanceof TransactionError.InstructionError instructionError) {
+        final int index = instructionError.ixIndex();
         final var failedInstruction = transaction.instructions().get(index);
         String errorMsg;
-        if (ixError instanceof IxError.Custom(final long errorCode)) {
+        if (instructionError.ixError() instanceof IxError.Custom custom) {
           try {
-            final var glamError = GlamProtocolError.getInstance((int) errorCode);
+            final var glamError = GlamProtocolError.getInstance((int) custom.error());
             errorMsg = glamError.msg();
           } catch (final RuntimeException ex) {
             errorMsg = error.toString();

@@ -166,9 +166,7 @@ public record InstructionProcessorImpl(TransactionProcessor transactionProcessor
     final var distinctAccounts = HashSet.<PublicKey>newHashSet(Transaction.MAX_ACCOUNTS);
 
     for (int batchSize = instructions.size(); ; ) {
-      var ixBatch = batchSize < instructions.size()
-          ? instructions.subList(0, batchSize)
-          : instructions;
+      var ixBatch = instructions.subList(0, Math.min(batchSize, instructions.size()));
 
       // what the v1 transaction carries against its account limit: the fee payer, every program
       // invoked and every instruction account, each once. Compute budget rides as ConfigValues,
@@ -302,14 +300,14 @@ public record InstructionProcessorImpl(TransactionProcessor transactionProcessor
             logger.log(WARNING, msg);
             continue;
           }
-        } else if (error instanceof TransactionError.InstructionError(final int index, final IxError ixError)) {
+        } else if (error instanceof TransactionError.InstructionError instructionError) {
           // PriceTooOld is the protocol program's error, reaching a mint instruction through its
           // pricing CPI; a simulation failure arrives here too, with the simulated transaction
-          if (ixError instanceof IxError.Custom(final long errorId)) {
+          if (instructionError.ixError() instanceof IxError.Custom custom) {
             final var transaction = txResult.transaction();
-            final var failedIx = transaction.instructions().get(index);
+            final var failedIx = transaction.instructions().get(instructionError.ixIndex());
             if (failedIx.programId().publicKey().equals(mintProgram)) {
-              final var glamError = GlamProtocolError.getInstance((int) errorId);
+              final var glamError = GlamProtocolError.getInstance((int) custom.error());
               if (glamError instanceof GlamProtocolError.PriceTooOld) {
                 logger.log(WARNING, msg);
                 // TODO: refresh oracles

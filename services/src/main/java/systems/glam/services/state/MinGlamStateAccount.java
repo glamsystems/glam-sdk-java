@@ -261,7 +261,7 @@ public record MinGlamStateAccount(long slot,
     final int oToExternalPositionOffset = oFromExternalPositionOffset + (numExternalPositions * PublicKey.PUBLIC_KEY_LENGTH);
 
     final int toAssetsOffset = fromAssetsOffset + (this.assets.length * PublicKey.PUBLIC_KEY_LENGTH);
-    final boolean sameAssets = numAssets == this.assets.length && Arrays.equals(
+    final boolean sameAssets = Arrays.equals(
         this.data, fromAssetsOffset, toAssetsOffset,
         data, fromAssetsOffset, oToAssetsOffset
     );
@@ -366,29 +366,17 @@ public record MinGlamStateAccount(long slot,
 
   @Override
   public boolean equals(final Object o) {
-    if (!(o instanceof MinGlamStateAccount(
-        _, _,
-        GlamEnv oGlamEnv,
-        AccountType oAccountType,
-        boolean oEnabled,
-        int oBaseAssetIndex,
-        int oBaseAssetDecimals,
-        int oBaseAssetTokenProgram,
-        PublicKey[] oAssets,
-        ProtocolIntegration[] oProtocolIntegrations,
-        PublicKey[] oDelegates,
-        PublicKey[] oExternalPositions
-    ))) return false;
-    return accountType == oAccountType
-        && glamEnv == oGlamEnv
-        && enabled == oEnabled
-        && baseAssetIndex == oBaseAssetIndex
-        && baseAssetDecimals == oBaseAssetDecimals
-        && baseAssetTokenProgram == oBaseAssetTokenProgram
-        && Arrays.equals(this.assets, oAssets)
-        && Arrays.equals(this.protocolIntegrations, oProtocolIntegrations)
-        && Arrays.equals(this.delegates, oDelegates)
-        && Arrays.equals(this.externalPositions, oExternalPositions);
+    return o instanceof MinGlamStateAccount that
+        && accountType == that.accountType
+        && glamEnv == that.glamEnv
+        && enabled == that.enabled
+        && baseAssetIndex == that.baseAssetIndex
+        && baseAssetDecimals == that.baseAssetDecimals
+        && baseAssetTokenProgram == that.baseAssetTokenProgram
+        && Arrays.equals(assets, that.assets)
+        && Arrays.equals(protocolIntegrations, that.protocolIntegrations)
+        && Arrays.equals(delegates, that.delegates)
+        && Arrays.equals(externalPositions, that.externalPositions);
   }
 
   @Override

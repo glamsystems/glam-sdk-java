@@ -31,7 +31,8 @@ public record AccountFetcherConfig(Duration fetchDelay, boolean reactive) {
     return ji.parseObject(new AccountFetcherConfig.Parser());
   }
 
-  private static final class Parser extends PropertiesParser implements FieldBufferPredicate, Supplier<AccountFetcherConfig> {
+  private static final class Parser extends PropertiesParser implements FieldBufferPredicate,
+      Supplier<AccountFetcherConfig> {
 
     private Duration fetchDelay;
     private boolean reactive;
@@ -41,10 +42,7 @@ public record AccountFetcherConfig(Duration fetchDelay, boolean reactive) {
 
     private void parseProperties(final String prefix, final Properties properties) {
       final var p = propertyPrefix(prefix);
-      final var fetchDelay = parseDuration(properties, p, "fetchDelay");
-      if (fetchDelay != null) {
-        this.fetchDelay = fetchDelay;
-      }
+      this.fetchDelay = parseDuration(properties, p, "fetchDelay");
       this.reactive = parseBoolean(properties, p, "reactive", this.reactive);
     }
 

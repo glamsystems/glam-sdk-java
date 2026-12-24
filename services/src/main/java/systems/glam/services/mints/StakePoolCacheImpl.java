@@ -91,9 +91,6 @@ final class StakePoolCacheImpl implements StakePoolCache, Consumer<AccountInfo<b
       return;
     }
     final var mintKey = PublicKey.readPubKey(data, StakePoolState.POOL_MINT_OFFSET);
-    if (this.stakePoolContextByMint.containsKey(mintKey)) {
-      return;
-    }
 
     final var owner = accountInfo.owner();
     final var stakePoolContext = StakePoolContext.createContext(owner, accountInfo.pubKey(), mintKey);

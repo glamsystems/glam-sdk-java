@@ -195,16 +195,15 @@ public abstract class BaseFulfillmentService extends BaseDelegateService
       // what passed of this wait, not of the ceiling: a shorter wait woken early has slept
       // only part of its own delay, and the floor still applies to it
       final long sleptNanos = waitNanos - remainingNanos;
-      if (sleptNanos < minCheckStateDelayNanos) {
-        NANOSECONDS.sleep(floorTopUpNanos(sleptNanos, minCheckStateDelayNanos));
-      }
+      NANOSECONDS.sleep(floorTopUpNanos(sleptNanos, minCheckStateDelayNanos));
     } finally {
       lock.unlock();
     }
   }
 
   /// The rest of the minimum delay a wait that slept `sleptNanos` short of it still owes: the
-  /// floor less what passed, not the floor plus it.
+  /// floor less what passed, not the floor plus it. Zero or less once the floor is met, for which
+  /// `TimeUnit.sleep` does not sleep.
   static long floorTopUpNanos(final long sleptNanos, final long minCheckStateDelayNanos) {
     return minCheckStateDelayNanos - sleptNanos;
   }

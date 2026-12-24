@@ -41,7 +41,8 @@ public record DefensivePollingConfig(Duration globalConfig,
     );
   }
 
-  private static final class Parser extends PropertiesParser implements FieldBufferPredicate, Supplier<DefensivePollingConfig> {
+  private static final class Parser extends PropertiesParser implements FieldBufferPredicate,
+      Supplier<DefensivePollingConfig> {
 
     private Duration globalConfig;
     private Duration glamStateAccounts;
@@ -53,22 +54,10 @@ public record DefensivePollingConfig(Duration globalConfig,
 
     private void parseProperties(final String prefix, final Properties properties) {
       final var p = propertyPrefix(prefix);
-      final var globalConfig = PropertiesParser.parseDuration(properties, p, "globalConfig");
-      if (globalConfig != null) {
-        this.globalConfig = globalConfig;
-      }
-      final var glamStateAccounts = PropertiesParser.parseDuration(properties, p, "glamStateAccounts");
-      if (glamStateAccounts != null) {
-        this.glamStateAccounts = glamStateAccounts;
-      }
-      final var stakePools = PropertiesParser.parseDuration(properties, p, "stakePools");
-      if (stakePools != null) {
-        this.stakePools = stakePools;
-      }
-      final var kaminoScope = PropertiesParser.parseDuration(properties, p, "kaminoScope");
-      if (kaminoScope != null) {
-        this.kaminoScope = kaminoScope;
-      }
+      this.globalConfig = parseDuration(properties, p, "globalConfig");
+      this.glamStateAccounts = parseDuration(properties, p, "glamStateAccounts");
+      this.stakePools = parseDuration(properties, p, "stakePools");
+      this.kaminoScope = parseDuration(properties, p, "kaminoScope");
     }
 
     @Override

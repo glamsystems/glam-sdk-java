@@ -42,7 +42,6 @@ final class AssetMetaContextTests {
     assertTrue(meta(-1).compareTo(meta(Integer.MAX_VALUE)) > 0);
     assertTrue(meta(0).compareTo(meta(-1)) < 0);
     assertTrue(meta(Integer.MAX_VALUE).compareTo(meta(-1)) < 0);
-    // the one priority that negation does not make positive
     assertTrue(meta(Integer.MIN_VALUE).compareTo(meta(0)) > 0);
     assertTrue(meta(Integer.MIN_VALUE).compareTo(meta(1)) > 0);
   }
@@ -52,6 +51,8 @@ final class AssetMetaContextTests {
     assertTrue(meta(-1).compareTo(meta(-2)) < 0);
     assertTrue(meta(-3).compareTo(meta(-2)) > 0);
     assertEquals(0, meta(-2).compareTo(meta(-2)));
+    assertTrue(meta(Integer.MIN_VALUE).compareTo(meta(-1)) > 0);
+    assertTrue(meta(-1).compareTo(meta(Integer.MIN_VALUE)) < 0);
   }
 
   @Test

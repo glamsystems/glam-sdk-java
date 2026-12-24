@@ -457,7 +457,7 @@ final class BaseDelegateServiceConfigTests {
     // sendRPC falls back to the primary rpc balancer
     assertSame(config.rpcCaller().rpcClients(), config.sendClients());
     // absent hooks produce a no-op notify client rather than null
-    assertNotNull(config.notifyClient());
+    assertEquals(List.of(), config.notifyClient().postMsg("glam-test"));
   }
 
   /// One parser may be fed several files. A section or a top-level setting that a later one does

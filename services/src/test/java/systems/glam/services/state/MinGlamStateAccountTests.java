@@ -2,6 +2,7 @@ package systems.glam.services.state;
 
 import org.junit.jupiter.api.Test;
 import software.sava.core.accounts.PublicKey;
+import software.sava.core.encoding.ByteUtil;
 import software.sava.rpc.json.http.response.AccountInfo;
 import software.sava.rpc.json.http.response.Context;
 import systems.glam.sdk.GlamAccounts;
@@ -553,6 +554,35 @@ final class MinGlamStateAccountTests {
     assertSame(minStateAccount.delegates(), integrationsChanged.delegates());
     assertSame(minStateAccount.externalPositions(), integrationsChanged.externalPositions());
     assertEquals(minStateAccount.enabled(), integrationsChanged.enabled());
+  }
+
+  /// The other assets keep their bytes and their places, so only the number of them tells the two
+  /// accounts apart.
+  @Test
+  void anAssetAppendedOrTakenOffTheEndIsAChange() {
+    final byte[] data = fixtureData();
+    final var witness = MinGlamStateAccount.createRecord(accountInfo(100L, data));
+    final var assets = witness.assets();
+    final byte[] key = new byte[PublicKey.PUBLIC_KEY_LENGTH];
+    Arrays.fill(key, (byte) 0xFF);
+    final var added = PublicKey.createPubKey(key);
+
+    final int toAssets = StateAccount.ASSETS_OFFSET + Integer.BYTES + (assets.length * PublicKey.PUBLIC_KEY_LENGTH);
+    final byte[] grown = new byte[data.length + key.length];
+    System.arraycopy(data, 0, grown, 0, toAssets);
+    System.arraycopy(key, 0, grown, toAssets, key.length);
+    System.arraycopy(data, toAssets, grown, toAssets + key.length, data.length - toAssets);
+    ByteUtil.putInt32LE(grown, StateAccount.ASSETS_OFFSET, assets.length + 1);
+
+    final var appended = witness.createIfChanged(accountInfo(101L, grown));
+    assertNotNull(appended);
+    assertEquals(assets.length + 1, appended.numAssets());
+    assertFalse(appended.doesNotContainsAsset(added));
+    assertSame(witness.protocolIntegrations(), appended.protocolIntegrations());
+
+    final var takenOff = appended.createIfChanged(accountInfo(102L, data));
+    assertNotNull(takenOff);
+    assertArrayEquals(assets, takenOff.assets());
   }
 
   @Test

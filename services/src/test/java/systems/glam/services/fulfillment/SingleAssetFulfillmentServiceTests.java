@@ -33,6 +33,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
@@ -355,8 +356,16 @@ final class SingleAssetFulfillmentServiceTests {
                                  final boolean softRedeem,
                                  final long minDelayMillis,
                                  final long maxDelayMillis) {
-    final var stateClient = stateClient(redeemType, timeUnit, noticePeriod);
     final var ctx = new ScriptedContext(MILLISECONDS.toNanos(minDelayMillis), MILLISECONDS.toNanos(maxDelayMillis));
+    return harness(redeemType, timeUnit, noticePeriod, softRedeem, ctx);
+  }
+
+  private static Harness harness(final NoticePeriodType redeemType,
+                                 final TimeUnit timeUnit,
+                                 final long noticePeriod,
+                                 final boolean softRedeem,
+                                 final ScriptedContext ctx) {
+    final var stateClient = stateClient(redeemType, timeUnit, noticePeriod);
     final var vaultMintContext = MintContext.createContext(SOLANA, MINT_PDA, 6, SOLANA.tokenProgram());
     final var baseAssetMintContext = MintContext.createContext(SOLANA, BASE_ASSET_MINT, 9, SOLANA.tokenProgram());
     final var service = (SingleAssetFulfillmentService) FulfillmentService.createSingleAssetService(
@@ -1097,6 +1106,34 @@ final class SingleAssetFulfillmentServiceTests {
     assertEquals(1L, BaseFulfillmentService.floorTopUpNanos(floorNanos - 1L, floorNanos));
   }
 
+  /// The parked waiter has met a floor of one nanosecond. Interrupted once it is signalled, it leaves
+  /// its wait with the interrupt kept, and only a sleep after that wait would throw on it.
+  @Test
+  void aWaitThatMetTheFloorSleepsNoMore() throws Exception {
+    final var ctx = new ScriptedContext(1L, SECONDS.toNanos(30L));
+    final var service = harness(NoticePeriodType.Hard, TimeUnit.Second, 100L, false, ctx).service;
+    final var leftInterrupted = new FutureTask<>(() -> {
+      service.awaitChange();
+      return Thread.currentThread().isInterrupted();
+    });
+    final var waiter = new Thread(leftInterrupted, "fulfillment-waiter");
+    waiter.setDaemon(true);
+    waiter.start();
+    try {
+      awaitParked(service, waiter);
+      service.lock.lock();
+      try {
+        service.wakeUp();
+        waiter.interrupt();
+      } finally {
+        service.lock.unlock();
+      }
+      assertTrue(leftInterrupted.get(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS));
+    } finally {
+      stop(service, waiter);
+    }
+  }
+
   /// The floor holds for any wait, not only the maximum: a wait shorter than the ceiling and
   /// woken early has slept only the part of its own delay that passed. Measuring that against
   /// the ceiling instead counted the unrequested remainder of the ceiling as slept, and the
@@ -1149,6 +1186,9 @@ final class SingleAssetFulfillmentServiceTests {
       // a newer slot with different outstanding shares wakes
       assertWakes(service, queueAccount(12L, pending(1, 150L, 9_000L)));
 
+      // that change was recorded: the same shares at a newer slot are quiet
+      assertStillWaiting(service, queueAccount(13L, pending(1, 150L, 9_000L)));
+
       // none of the above may have logged a processing failure
       assertEquals(List.of(), logs.messages());
     }
@@ -1176,8 +1216,11 @@ final class SingleAssetFulfillmentServiceTests {
       // a stale slot: quiet even with a bigger amount
       assertStillWaiting(service, ataAccount(harness, 21L, 50L));
 
+      // neither was recorded: an increase over the last accepted amount, though below theirs, wakes
+      assertWakes(service, ataAccount(harness, 23L, 20L));
+
       // another mint's token account is ignored
-      assertStillWaiting(service, account(harness.ataKey, 23L, SOLANA.tokenProgram(), tokenAccountData(MINT_PDA, 100L)));
+      assertStillWaiting(service, account(harness.ataKey, 24L, SOLANA.tokenProgram(), tokenAccountData(MINT_PDA, 100L)));
 
       assertEquals(List.of(), logs.messages());
     }

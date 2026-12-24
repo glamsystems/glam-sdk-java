@@ -99,10 +99,6 @@ final class KeyedFlatFileImpl<E extends SerDe> implements KeyedFlatFile<E> {
     lock.lock();
     try {
       long fileSize = entriesSize();
-      if (fileSize == 0) {
-        return 0;
-      }
-
       final var mappedBuffer = fileChannel.map(FileChannel.MapMode.READ_WRITE, 0, fileSize);
 
       int numRemoved = 0;

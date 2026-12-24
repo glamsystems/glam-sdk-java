@@ -82,7 +82,7 @@ public final class FileUtils {
   }
 
   public static void compressIfNeeded(final Path directory, final Path path, final AccountData accountData) {
-    if (!path.getFileName().toString().endsWith(".gz")) {
+    if (!path.toString().endsWith(".gz")) {
       try {
         final var compressedPath = resolveCompressedAccountPath(directory, accountData.pubKey());
         try (final var out = new GZIPOutputStream(newOutputStream(compressedPath, CREATE, TRUNCATE_EXISTING, WRITE))) {

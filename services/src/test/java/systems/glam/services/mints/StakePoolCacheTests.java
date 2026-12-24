@@ -436,7 +436,7 @@ final class StakePoolCacheTests {
     final var multi = POOLS.stakePoolProgram();
     final var mint = key(50);
     final var winner = StakePoolContext.createContext(multi, key(51), mint);
-    // the other delivery installs its context after this one has found none
+    // the other delivery installs its context first
     final var contexts = new ConcurrentHashMap<PublicKey, StakePoolContext>() {
       @Override
       public StakePoolContext putIfAbsent(final PublicKey key, final StakePoolContext context) {
