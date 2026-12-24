@@ -8,33 +8,16 @@ import software.sava.core.tx.Instruction;
 import software.sava.core.tx.Transaction;
 import software.sava.rpc.json.http.client.SolanaRpcClient;
 import software.sava.rpc.json.http.request.Commitment;
-import software.sava.rpc.json.http.response.HttpResponseException;
-import software.sava.rpc.json.http.response.IxError;
-import software.sava.rpc.json.http.response.LatestBlockHash;
-import software.sava.rpc.json.http.response.TransactionError;
-import software.sava.rpc.json.http.response.TxSimulation;
+import software.sava.rpc.json.http.response.*;
 import software.sava.services.core.remote.call.Backoff;
 import software.sava.services.core.remote.load_balance.BalancedItem;
 import software.sava.services.core.remote.load_balance.LoadBalancer;
 import software.sava.services.core.request_capacity.CapacityConfig;
-import software.sava.services.solana.transactions.InstructionService;
-import software.sava.services.solana.transactions.OutcomeUnknownException;
-import software.sava.services.solana.transactions.PublicationException;
-import software.sava.services.solana.transactions.SendNeverLeftException;
-import software.sava.services.solana.transactions.TransactionProcessor;
-import software.sava.services.solana.transactions.TransactionResult;
-import software.sava.services.solana.transactions.TxConfig;
 import software.sava.services.solana.config.ChainItemFormatter;
 import software.sava.services.solana.epoch.EpochInfoService;
 import software.sava.services.solana.remote.call.CallWeights;
 import software.sava.services.solana.remote.call.RpcCaller;
-import software.sava.services.solana.transactions.SendLedger;
-import software.sava.services.solana.transactions.SendNotAcceptedException;
-import software.sava.services.solana.transactions.SendTxContext;
-import software.sava.services.solana.transactions.SimulationFutures;
-import software.sava.services.solana.transactions.TxMonitorConfig;
-import software.sava.services.solana.transactions.TxMonitorService;
-import software.sava.services.solana.transactions.TxMonitorStoppedException;
+import software.sava.services.solana.transactions.*;
 import systems.comodal.jsoniter.JsonIterator;
 import systems.glam.sdk.GlamAccounts;
 import systems.glam.services.tests.LogCapture;
@@ -44,11 +27,7 @@ import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.net.ConnectException;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-import java.util.OptionalInt;
-import java.util.OptionalLong;
+import java.util.*;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
@@ -164,7 +143,7 @@ final class InstructionProcessorTests {
   /// reaches a mint instruction through its pricing CPI; `programs` are the programs the
   /// transaction's instructions invoke, in order.
   private static Function<List<Instruction>, TransactionResult> stalePriceAt(final int failedIndex,
-                                                                            final PublicKey... programs) {
+                                                                             final PublicKey... programs) {
     final var txInstructions = new ArrayList<Instruction>(programs.length);
     for (final var program : programs) {
       txInstructions.add(Instruction.createInstruction(
@@ -175,7 +154,8 @@ final class InstructionProcessorTests {
     }
     return batch -> new TransactionResult(
         List.copyOf(batch), false, 200_000, 1L, Transaction.createTx(FEE_PAYER, txInstructions), 100, null,
-        new TransactionError.InstructionError(failedIndex, new IxError.Custom(51_102L)), "sig", null);
+        new TransactionError.InstructionError(failedIndex, new IxError.Custom(51_102L)), "sig", null
+    );
   }
 
   private static Function<List<Instruction>, TransactionResult> stalePrice(final PublicKey program) {
@@ -314,7 +294,8 @@ final class InstructionProcessorTests {
     final var instructions = new ArrayList<>(List.of(instruction(1, 63)));
 
     final var thrown = assertThrows(IllegalStateException.class, () ->
-        processor(service, notify).processInstructions("test", instructions));
+        processor(service, notify).processInstructions("test", instructions)
+    );
     assertTrue(thrown.getMessage().contains("\"numAccounts\": 63"), thrown.getMessage());
     assertTrue(service.batchSizes.isEmpty(), "nothing may be sent");
 
@@ -343,7 +324,8 @@ final class InstructionProcessorTests {
     // two instructions of one program share its slot: program + 31 + 31 accounts + payer = 64
     final var sameProgram = new ArrayList<>(List.of(
         Instruction.createInstruction(AccountMeta.createInvoked(key(3)), instruction(4, 31).accounts(), new byte[]{4}),
-        Instruction.createInstruction(AccountMeta.createInvoked(key(3)), instruction(5, 31).accounts(), new byte[]{5})));
+        Instruction.createInstruction(AccountMeta.createInvoked(key(3)), instruction(5, 31).accounts(), new byte[]{5})
+    ));
     service.script.add(batch -> result(batch, null));
     assertTrue(processor(service, notify).processInstructions("test", sameProgram));
     assertEquals(List.of(1, 2), service.batchSizes);
@@ -389,7 +371,8 @@ final class InstructionProcessorTests {
         batch, false, 200_000, 1L, Transaction.createTx(FEE_PAYER, List.copyOf(batch)), 100, null, null, "sig", null));
     service.script.add(batch -> new TransactionResult(
         batch, false, 200_000, 1L, Transaction.createTx(FEE_PAYER, List.copyOf(batch)), 100, null,
-        TransactionResult.EXPIRED, "sig", null));
+        TransactionResult.EXPIRED, "sig", null
+    ));
     final var instructions = new ArrayList<>(List.of(instruction(1, 2), instruction(2, 2)));
 
     try (final var log = systems.glam.services.tests.LogCapture.attach(InstructionProcessorImpl.class.getName())) {
@@ -481,7 +464,8 @@ final class InstructionProcessorTests {
         final var tx = Transaction.createTx(key(9_999), List.of(failedIx));
         return new TransactionResult(
             List.copyOf(batch), false, 200_000, 1L, tx, 100, null,
-            new TransactionError.InstructionError(0, testCase.ixError()), "sig", null);
+            new TransactionError.InstructionError(0, testCase.ixError()), "sig", null
+        );
       });
       final var instructions = new ArrayList<>(List.of(instruction(1, 2), instruction(2, 2)));
 
@@ -520,7 +504,8 @@ final class InstructionProcessorTests {
       final var tx = Transaction.createTx(key(9_999), List.of(mintIx));
       return new TransactionResult(
           List.copyOf(batch), false, 200_000, 1L, tx, 100, null,
-          new TransactionError.InstructionError(0, new IxError.Custom(51_102L)), "sig", null);
+          new TransactionError.InstructionError(0, new IxError.Custom(51_102L)), "sig", null
+      );
     });
     final var instructions = new ArrayList<>(List.of(instruction(1, 2), instruction(2, 2)));
 
@@ -625,7 +610,8 @@ final class InstructionProcessorTests {
     final IllegalStateException thrown;
     try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       thrown = assertThrows(IllegalStateException.class, () ->
-          processor(service, notify).processInstructions("test", instructions));
+          processor(service, notify).processInstructions("test", instructions)
+      );
       // a failure the call ends on: logged at ERROR, as every fatal page is
       log.assertLogged(Level.SEVERE, "\"numAccounts\": 70");
     }
@@ -672,13 +658,15 @@ final class InstructionProcessorTests {
 
     try (final var log = systems.glam.services.tests.LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       final var thrown = assertThrows(IllegalStateException.class, () ->
-          processor(service, notify).processInstructions("test", instructions));
+          processor(service, notify).processInstructions("test", instructions)
+      );
       assertEquals("rpc down", thrown.getMessage());
       log.assertLogged("Failed to process test instructions.");
     }
     assertEquals(1, notify.messages.size());
     assertTrue(notify.messages.getFirst().contains("Failed to process test instructions."),
-        notify.messages.getFirst());
+        notify.messages.getFirst()
+    );
   }
 
   // ------------------------------------------------------------- a stopped monitor --
@@ -744,7 +732,8 @@ final class InstructionProcessorTests {
 
     try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       final var thrown = assertThrows(TxMonitorStoppedException.class, () ->
-          processor(service, notify).processInstructions("test", instructions));
+          processor(service, notify).processInstructions("test", instructions)
+      );
       assertSame(stopped, thrown, "thrown as itself, not wrapped: the caller tells it apart by type");
       log.assertLogged(Level.SEVERE, "May still land: " + formattedSig + ". A rebuild before block height 4242 passes");
     }
@@ -754,9 +743,10 @@ final class InstructionProcessorTests {
     // service exits for a restart that rebuilds, since fulfill tolerates a duplicate); ravina's
     // message says how the call ended, and the page adds the formatted signature and the caveat
     assertTrue(msg.contains(
-        "test: " + stopped.getMessage() + " May still land: " + formattedSig
-            + ". A rebuild before block height 4242 passes can execute these instructions twice."
-    ), msg);
+            "test: " + stopped.getMessage() + " May still land: " + formattedSig
+                + ". A rebuild before block height 4242 passes can execute these instructions twice."
+        ), msg
+    );
     assertTrue(msg.contains("may still land until block height 4242 passes"), msg);
     assertFalse(msg.contains("must not"), msg);
     assertEquals(List.of(1), service.batchSizes, "nothing more is sent");
@@ -781,7 +771,8 @@ final class InstructionProcessorTests {
 
     try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       final var thrown = assertThrows(TxMonitorStoppedException.class, () ->
-          processor.processInstructions("test", instructions));
+          processor.processInstructions("test", instructions)
+      );
       assertFalse(thrown.mayStillLand());
       // the one verdict that names no attempt: the processor tells the stop before it reads the
       // last attempt of a verdict nothing of which can land
@@ -823,7 +814,8 @@ final class InstructionProcessorTests {
 
     try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       final var thrown = assertThrows(TxMonitorStoppedException.class, () ->
-          processor.processInstructions("test", instructions));
+          processor.processInstructions("test", instructions)
+      );
       assertSame(stopped, thrown, "the verdict, not the formatter's failure, ends the call");
       log.assertLogged(Level.SEVERE, "May still land: sig. A rebuild before block height 4242 passes");
     }
@@ -852,7 +844,8 @@ final class InstructionProcessorTests {
 
     try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       final var thrown = assertThrows(TxMonitorStoppedException.class, () ->
-          processor.processInstructions("test", instructions));
+          processor.processInstructions("test", instructions)
+      );
       assertSame(stopped, thrown, "the stop is the caller's, whatever became of the page");
       assertEquals(0, thrown.getSuppressed().length, "not attached: the failure is thrown as it arrived");
       log.assertLogged(Level.SEVERE, "May still land: " + FORMATTER.formatSig(stopped.landable().getFirst().sig()) + ". A rebuild before block height 4242 passes");
@@ -881,7 +874,8 @@ final class InstructionProcessorTests {
 
     try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       final var thrown = assertThrows(IllegalStateException.class, () ->
-          processor.processInstructions("test", instructions));
+          processor.processInstructions("test", instructions)
+      );
       assertSame(failure, thrown);
       assertEquals(0, thrown.getSuppressed().length);
       log.assertLogged(Level.SEVERE, "Failed to process test instructions.");
@@ -1090,8 +1084,9 @@ final class InstructionProcessorTests {
   /// processor passes true, so an unverified one reaches it only relayed by a scripted service.
   private static SendNotAcceptedException notAccepted(final RefusedSends sends, final boolean verifyExpired) {
     final var thrown = assertThrows(SendNotAcceptedException.class, () -> sends.service.processInstructions(
-        1.2, List.of(instruction(1, 2)), new BigDecimal("0.001"), FINALIZED, FINALIZED, verifyExpired, true, 3, "test"
-    ));
+            1.2, List.of(instruction(1, 2)), new BigDecimal("0.001"), FINALIZED, FINALIZED, verifyExpired, true, 3, "test"
+        )
+    );
     assertEquals(!verifyExpired, thrown.mayStillLand(), "with the expiry verified nothing can land; without it the attempt may");
     return thrown;
   }
@@ -1121,15 +1116,17 @@ final class InstructionProcessorTests {
     assertEquals(1, notify.messages.size(), () -> notify.messages.toString());
     final var msg = notify.messages.getFirst();
     assertTrue(msg.contains(
-        "Nothing of the test transaction landed or can land [reason=UNAUTHORIZED] [failures=[UNAUTHORIZED, RATE_LIMITED]] [attempted=2]; the caller backs off and rebuilds."
-    ), msg);
+            "Nothing of the test transaction landed or can land [reason=UNAUTHORIZED] [failures=[UNAUTHORIZED, RATE_LIMITED]] [attempted=2]; the caller backs off and rebuilds."
+        ), msg
+    );
     // each failure as its bounded summary (the wrapper's message is its cause's toString, and the
     // provider's body is omitted behind the status), the first behind the last: a 401 on one peer
     // behind 429s on another is not read as a rate limit
     assertTrue(msg.contains(
-        "Last failure: HttpResponseException: java.net.UnknownServiceException: HTTP request failed with [httpCode:401], [body omitted]"
-            + "; first failure: HttpResponseException: java.net.UnknownServiceException: HTTP request failed with [httpCode:429], [body omitted]."
-    ), msg);
+            "Last failure: HttpResponseException: java.net.UnknownServiceException: HTTP request failed with [httpCode:401], [body omitted]"
+                + "; first failure: HttpResponseException: java.net.UnknownServiceException: HTTP request failed with [httpCode:429], [body omitted]."
+        ), msg
+    );
     assertFalse(msg.contains("upstream unavailable"), "the provider's body is the log's, never the page's");
     assertFalse(msg.contains("software.sava.rpc"), "the summary names the class simply; the log has the throwable");
   }
@@ -1171,8 +1168,9 @@ final class InstructionProcessorTests {
     assertEquals(1, notify.messages.size(), () -> notify.messages.toString());
     final var msg = notify.messages.getFirst();
     assertTrue(msg.contains(
-        "Last failure: HttpResponseException: java.net.UnknownServiceException: HTTP request failed with [httpCode:429], [body omitted]."
-    ), msg);
+            "Last failure: HttpResponseException: java.net.UnknownServiceException: HTTP request failed with [httpCode:429], [body omitted]."
+        ), msg
+    );
     assertFalse(msg.contains("first failure"), msg);
   }
 
@@ -1193,7 +1191,8 @@ final class InstructionProcessorTests {
 
     try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       final var thrown = assertThrows(SendNotAcceptedException.class, () ->
-          processor(service, notify).processInstructions("test", instructions));
+          processor(service, notify).processInstructions("test", instructions)
+      );
       assertSame(notAccepted, thrown, "thrown as itself: the caller tells it apart by type");
       log.assertLogged(Level.SEVERE, "May still land: " + formattedSig + ". A rebuild before block height 8642 passes");
     }
@@ -1202,9 +1201,10 @@ final class InstructionProcessorTests {
     assertEquals(1, notify.messages.size(), () -> notify.messages.toString());
     final var msg = notify.messages.getFirst();
     assertTrue(msg.contains(
-        "test: " + notAccepted.getMessage() + " May still land: " + formattedSig
-            + ". A rebuild before block height 8642 passes can execute these instructions twice."
-    ), msg);
+            "test: " + notAccepted.getMessage() + " May still land: " + formattedSig
+                + ". A rebuild before block height 8642 passes can execute these instructions twice."
+        ), msg
+    );
     assertTrue(msg.contains("with no expiry verified"), msg);
     assertFalse(msg.contains("backs off and rebuilds"), msg);
   }
@@ -1229,8 +1229,9 @@ final class InstructionProcessorTests {
     assertEquals(1, notify.messages.size(), () -> notify.messages.toString());
     final var msg = notify.messages.getFirst();
     assertTrue(msg.contains(
-        "Nothing of the test transaction landed or can land [reason=UNREACHABLE] [failures=[UNREACHABLE]] [attempted=1]; the caller backs off and rebuilds. Last failure: ConnectException: Connection refused."
-    ), msg);
+            "Nothing of the test transaction landed or can land [reason=UNREACHABLE] [failures=[UNREACHABLE]] [attempted=1]; the caller backs off and rebuilds. Last failure: ConnectException: Connection refused."
+        ), msg
+    );
     assertFalse(msg.contains("first failure"), msg);
   }
 
@@ -1247,7 +1248,8 @@ final class InstructionProcessorTests {
     final OutcomeUnknownException thrown;
     try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       thrown = assertThrows(OutcomeUnknownException.class, () ->
-          processor(sends, notify).processInstructions("test", instructions));
+          processor(sends, notify).processInstructions("test", instructions)
+      );
       log.assertLogged(Level.SEVERE, "A rebuild before block height 8642 passes can execute these instructions twice");
     }
     assertSame(failure, thrown.getCause());
@@ -1258,9 +1260,10 @@ final class InstructionProcessorTests {
     assertEquals(1, notify.messages.size(), () -> notify.messages.toString());
     final var msg = notify.messages.getFirst();
     assertTrue(msg.contains(
-        "test: " + thrown.getMessage() + " May still land: " + formattedSig
-            + ". A rebuild before block height 8642 passes can execute these instructions twice."
-    ), msg);
+            "test: " + thrown.getMessage() + " May still land: " + formattedSig
+                + ". A rebuild before block height 8642 passes can execute these instructions twice."
+        ), msg
+    );
   }
 
   /// The level of the page of a dropped batch is the reason's: ERROR for a key, plan or
@@ -1318,7 +1321,8 @@ final class InstructionProcessorTests {
         postedWhenThrown.set(post.isDone());
         thrown.set(failure);
       }
-    }, "fatal page runner");
+    }, "fatal page runner"
+    );
     runner.start();
     try {
       awaitPageAwait(runner, "the call ended before its page was delivered");
@@ -1352,7 +1356,8 @@ final class InstructionProcessorTests {
       } catch (final InterruptedException ex) {
         Thread.currentThread().interrupt();
       }
-    }, "verified page runner");
+    }, "verified page runner"
+    );
     runner.start();
     Workers.joinWithin(runner, "the verified arm must return without awaiting its page");
     assertEquals(Boolean.FALSE, returned.get());
@@ -1380,7 +1385,8 @@ final class InstructionProcessorTests {
 
       try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
         final var thrown = assertThrows(TxMonitorStoppedException.class, () ->
-            processor.processInstructions("test", instructions));
+            processor.processInstructions("test", instructions)
+        );
         assertSame(stopped, thrown, "the stop is the caller's, whatever the notify client returned");
         log.assertLogged(Level.SEVERE, "may still land until block height 4242 passes");
       }
@@ -1415,7 +1421,8 @@ final class InstructionProcessorTests {
         postedWhenThrown.set(post.isDone());
         thrown.set(failure);
       }
-    }, "account limit runner");
+    }, "account limit runner"
+    );
     try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       runner.start();
       try {
@@ -1451,7 +1458,8 @@ final class InstructionProcessorTests {
 
     try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       final var thrown = assertThrows(IllegalStateException.class, () ->
-          processor.processInstructions("test", instructions));
+          processor.processInstructions("test", instructions)
+      );
       assertTrue(thrown.getMessage().contains("\"numAccounts\": 70"), thrown.getMessage());
       assertEquals(0, thrown.getSuppressed().length);
       log.assertLogged(Level.SEVERE, "Failed to post the page: Instruction Exceeds Account Limit");

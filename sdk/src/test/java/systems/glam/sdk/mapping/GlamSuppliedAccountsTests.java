@@ -62,7 +62,8 @@ final class GlamSuppliedAccountsTests {
     );
   }
 
-  private static GlamSuppliedAccounts over(final Function<PublicKey, PublicKey> strategyMarkets, final AssetMeta... metas) {
+  private static GlamSuppliedAccounts over(final Function<PublicKey, PublicKey> strategyMarkets,
+                                           final AssetMeta... metas) {
     return new GlamSuppliedAccounts(
         new OrcaOracleResolver(RegisteredOracles.of(metas), WSOL),
         new LoopscaleStrategyMarketResolver(LOOPSCALE, strategyMarkets)
@@ -81,7 +82,8 @@ final class GlamSuppliedAccountsTests {
     assertTrue(change.getMessage().contains("stores " + STRATEGY_MARKET), "a market change the deployed program cannot make is refused");
 
     final var unknown = new SuppliedAccountsRequest(ORCA_PROXY, WHIRLPOOL, "swap_v2", "swap_v2",
-        List.of(new Role("pool_oracle", List.of(), false)), updateStrategy(STRATEGY_KEY, null));
+        List.of(new Role("pool_oracle", List.of(), false)), updateStrategy(STRATEGY_KEY, null)
+    );
     assertNull(supplier.apply(unknown), "a role the supplier does not serve is not invented");
     final var none = new SuppliedAccountsRequest(ORCA_PROXY, WHIRLPOOL, "swap_v2", "swap_v2", List.of(), updateStrategy(STRATEGY_KEY, null));
     assertNull(supplier.apply(none));
@@ -100,13 +102,17 @@ final class GlamSuppliedAccountsTests {
         new SuppliedAccountsRequest.Const("bridge-routes".getBytes(US_ASCII)),
         new SuppliedAccountsRequest.Account(STATE_KEY),
         new SuppliedAccountsRequest.Const(new byte[]{1, 0})
-    )));
+    )
+    )
+    );
     final var deposit = new SuppliedAccountsRequest(extBridge, CCTP_TOKEN_MESSENGER, "deposit_for_burn", "cctp_deposit_for_burn",
-        List.of(bridgeRoutes), updateStrategy(STRATEGY_KEY, null));
+        List.of(bridgeRoutes), updateStrategy(STRATEGY_KEY, null)
+    );
     assertEquals(List.of(ExtBridgePDAs.bridgeRoutes1PDA(extBridge, STATE_KEY).publicKey()), supplier.apply(deposit));
     // a derived seat beside a listed role is served by no resolver
     final var mixed = new SuppliedAccountsRequest(extBridge, CCTP_TOKEN_MESSENGER, "deposit_for_burn", "cctp_deposit_for_burn",
-        List.of(bridgeRoutes, MARKET_ROLE.getFirst()), updateStrategy(STRATEGY_KEY, null));
+        List.of(bridgeRoutes, MARKET_ROLE.getFirst()), updateStrategy(STRATEGY_KEY, null)
+    );
     assertNull(supplier.apply(mixed));
 
     // without a strategy lookup, an update naming its market is served and one naming none is not
@@ -125,7 +131,8 @@ final class GlamSuppliedAccountsTests {
         new SuppliedAccountsRequest.Const("bridge-routes".getBytes(US_ASCII)),
         new SuppliedAccountsRequest.Account(STATE_KEY),
         new SuppliedAccountsRequest.Const(new byte[]{1, 0})
-    ));
+    )
+    );
     final var derived = List.of(ExtBridgePDAs.bridgeRoutes1PDA(extBridge, STATE_KEY).publicKey());
     final var derivedOracle = new Role(OrcaOracleResolver.ASSET_ORACLE, List.of(), false, routes);
     assertEquals(derived, supplier.apply(orcaRequest(derivedOracle)));
@@ -136,16 +143,20 @@ final class GlamSuppliedAccountsTests {
         new SuppliedAccountsRequest.Const("bridge-routes".getBytes(US_ASCII)),
         new SuppliedAccountsRequest.Account(STATE_KEY),
         new SuppliedAccountsRequest.Const(new byte[]{4, 0})
-    )));
+    )
+    )
+    );
     assertEquals(
         List.of(ExtBridgePDAs.bridgeRoutes2PDA(extBridge, STATE_KEY).publicKey(), derived.getFirst()),
-        supplier.apply(orcaRequest(layerZeroRoutes, derivedOracle)));
+        supplier.apply(orcaRequest(layerZeroRoutes, derivedOracle))
+    );
 
     // a derivation this supplier cannot complete is not answered by label either
     final var session = new SuppliedAccountsRequest.Derivation(extBridge, List.of(
         new SuppliedAccountsRequest.Const("bridge-session".getBytes(US_ASCII)),
         new SuppliedAccountsRequest.Arg("args.transfer_id")
-    ));
+    )
+    );
     assertNull(supplier.apply(orcaRequest(new Role(OrcaOracleResolver.ASSET_ORACLE, List.of(), false, session))));
     assertNull(supplier.apply(updateRequest(
         List.of(new Role(LoopscaleStrategyMarketResolver.LOOPSCALE_STRATEGY_MARKET, List.of(), false, session)), null)));
@@ -197,7 +208,9 @@ final class GlamSuppliedAccountsTests {
     var refused = assertThrows(IllegalStateException.class, () -> supplier.kaminoReserveRefresh(invokedLending, reserve -> null));
     assertEquals("Reserve " + usdcReserve + " was chosen as an oracle but not decoded; fetch it before building the transaction.", refused.getMessage());
     refused = assertThrows(IllegalStateException.class, () -> supplier.kaminoReserveRefresh(invokedLending,
-        reserve -> new KaminoReserveRefresh(reserve, key(70), MSOL, null, null, null, key(72))));
+            reserve -> new KaminoReserveRefresh(reserve, key(70), MSOL, null, null, null, key(72))
+        )
+    );
     assertEquals("Reserve " + usdcReserve + " was chosen to price " + USDC + ", but its liquidity mint is " + MSOL + "; the handler would refuse it (InvalidPricingOracle).", refused.getMessage());
     assertThrows(UnsupportedOperationException.class, () -> supplier.kaminoReserves().add(key(1)));
 

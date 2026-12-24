@@ -182,12 +182,13 @@ final class BaseDelegateServiceConfigTests {
     // second tick interrupts it, so the heartbeat must have reached the loop
     final var heartbeat = new RecordingHeartbeat(2);
     final var fetcher = config.createAccountFetcher(Set.of(), () -> {
-      heartbeat.tick();
-      // a loop that lost its sleep reads no interrupt: this throw ends it on its own thread
-      if (heartbeat.ticks() > TICK_BUDGET) {
-        throw new AssertionError("the configured fetcher ticked on past its interrupt: tick " + heartbeat.ticks());
-      }
-    });
+          heartbeat.tick();
+          // a loop that lost its sleep reads no interrupt: this throw ends it on its own thread
+          if (heartbeat.ticks() > TICK_BUDGET) {
+            throw new AssertionError("the configured fetcher ticked on past its interrupt: tick " + heartbeat.ticks());
+          }
+        }
+    );
     final var run = new FutureTask<Void>(fetcher::run, null);
     final var worker = new Thread(run, "configured-account-fetcher");
     worker.start();
@@ -841,7 +842,8 @@ final class BaseDelegateServiceConfigTests {
           %s,
           "websocketSubscribeBatchBytes": 4097
         }
-        """.formatted(minimalRpcJson())));
+        """.formatted(minimalRpcJson()))
+    );
     assertTrue(over.getMessage().contains("subscribeBatchBytes"), over.getMessage());
     assertTrue(over.getMessage().contains("4097"), over.getMessage());
 

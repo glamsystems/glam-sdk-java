@@ -2,11 +2,7 @@ package systems.glam.sdk.mapping;
 
 import org.junit.jupiter.api.Test;
 import software.sava.core.accounts.PublicKey;
-import systems.glam.ix.proxy.SuppliedAccountsRequest.Account;
-import systems.glam.ix.proxy.SuppliedAccountsRequest.Arg;
-import systems.glam.ix.proxy.SuppliedAccountsRequest.Const;
-import systems.glam.ix.proxy.SuppliedAccountsRequest.Derivation;
-import systems.glam.ix.proxy.SuppliedAccountsRequest.Role;
+import systems.glam.ix.proxy.SuppliedAccountsRequest.*;
 import systems.glam.sdk.GlamAccounts;
 import systems.glam.sdk.idl.programs.glam.staging.bridge.gen.ExtBridgePDAs;
 
@@ -16,7 +12,8 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.jupiter.api.Assertions.*;
 import static software.sava.core.accounts.PublicKey.fromBase58Encoded;
 import static systems.glam.sdk.mapping.DerivedAccountResolver.*;
-import static systems.glam.sdk.tests.MappingFixtures.*;
+import static systems.glam.sdk.tests.MappingFixtures.USDC;
+import static systems.glam.sdk.tests.MappingFixtures.key;
 
 /// A seat's derivation, as the mapper hands it over with the addresses it placed, finds the handler's account
 /// under the handler's program. The oracle is the staging bridge's generated PDA helper, which spells the
@@ -35,13 +32,15 @@ final class DerivedAccountResolverTests {
   /// account index 0, the provider bit.
   private static Role bridgeRoutes(final PublicKey program, final PublicKey state, final byte[] protocol) {
     return new Role("bridge_routes", List.of(), false,
-        new Derivation(program, List.of(new Const(BRIDGE_ROUTES), new Account(state), new Const(protocol))));
+        new Derivation(program, List.of(new Const(BRIDGE_ROUTES), new Account(state), new Const(protocol)))
+    );
   }
 
   /// A seat derived from an argument of the instruction data, which this resolver does not read.
   private static Role bridgeSession() {
     return new Role("bridge_session", List.of(), false,
-        new Derivation(EXT_BRIDGE, List.of(new Const("bridge-session".getBytes(US_ASCII)), new Account(STATE_KEY), new Arg("args.transfer_id"))));
+        new Derivation(EXT_BRIDGE, List.of(new Const("bridge-session".getBytes(US_ASCII)), new Account(STATE_KEY), new Arg("args.transfer_id")))
+    );
   }
 
   @Test
@@ -58,7 +57,8 @@ final class DerivedAccountResolverTests {
     assertNotEquals(cctpRoutes, derive(bridgeRoutes(protocol, STATE_KEY, CCTP)));
     // the seeds in the order stated
     final var swapped = new Role("bridge_routes", List.of(), false,
-        new Derivation(EXT_BRIDGE, List.of(new Account(STATE_KEY), new Const(BRIDGE_ROUTES), new Const(CCTP))));
+        new Derivation(EXT_BRIDGE, List.of(new Account(STATE_KEY), new Const(BRIDGE_ROUTES), new Const(CCTP)))
+    );
     assertEquals(PublicKey.findProgramAddress(List.of(STATE_KEY.toByteArray(), BRIDGE_ROUTES, CCTP), EXT_BRIDGE).publicKey(), derive(swapped));
     assertNotEquals(cctpRoutes, derive(swapped));
     // no seed at all is a derivation too: the program's address under its bump alone
@@ -82,9 +82,11 @@ final class DerivedAccountResolverTests {
     assertFalse(serves(List.of(cctp, session)));
     final var argument = new Arg("args.transfer_id");
     final var argumentFirst = new Role("bridge_session", List.of(), false,
-        new Derivation(EXT_BRIDGE, List.of(argument, new Const(BRIDGE_ROUTES), new Account(STATE_KEY))));
+        new Derivation(EXT_BRIDGE, List.of(argument, new Const(BRIDGE_ROUTES), new Account(STATE_KEY)))
+    );
     final var argumentBetween = new Role("bridge_session", List.of(), false,
-        new Derivation(EXT_BRIDGE, List.of(new Const(BRIDGE_ROUTES), argument, new Account(STATE_KEY))));
+        new Derivation(EXT_BRIDGE, List.of(new Const(BRIDGE_ROUTES), argument, new Account(STATE_KEY)))
+    );
     assertFalse(serves(List.of(argumentFirst)), "an argument seed counts wherever it sits");
     assertFalse(serves(List.of(argumentBetween)));
     assertTrue(derivable(cctp.derivation()));

@@ -185,7 +185,8 @@ final class FileUtilsTests {
     final var result = FileUtils.readAccountData(bomb);
     org.junit.jupiter.api.Assertions.assertSame(AccountData.EMPTY, result);
     org.junit.jupiter.api.Assertions.assertFalse(java.nio.file.Files.exists(bomb),
-        "the oversized file was not deleted");
+        "the oversized file was not deleted"
+    );
   }
 
   /// The cap is a boundary, not a blanket shrink: data at exactly the Solana

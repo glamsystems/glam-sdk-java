@@ -5,19 +5,9 @@ import software.sava.core.accounts.PublicKey;
 import software.sava.core.encoding.ByteUtil;
 import software.sava.idl.clients.core.gen.SerDeUtil;
 import systems.glam.sdk.GlamEnv;
-import systems.glam.sdk.idl.programs.glam.protocol.gen.types.DelegateAcl;
-import systems.glam.sdk.idl.programs.glam.protocol.gen.types.IntegrationAcl;
-import systems.glam.sdk.idl.programs.glam.protocol.gen.types.IntegrationPermissions;
-import systems.glam.sdk.idl.programs.glam.protocol.gen.types.ProtocolPermissions;
-import systems.glam.sdk.idl.programs.glam.protocol.gen.types.ProtocolPolicy;
-import systems.glam.sdk.idl.programs.glam.protocol.gen.types.StateAccount;
+import systems.glam.sdk.idl.programs.glam.protocol.gen.types.*;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /// `createRecord` parses untrusted on-chain bytes. This repo's contract for
 /// malformed account data is "skipped, not crashed" — see
@@ -194,7 +184,8 @@ final class MinGlamStateAccountMalformedTests {
 
     final var record = MinGlamStateAccount.createRecord(GlamEnv.PRODUCTION, data, SLOT);
     assertEquals(firstAsset, record.baseAssetMint(),
-        "the lowest-sorting asset is a valid base asset at index 0");
+        "the lowest-sorting asset is a valid base asset at index 0"
+    );
   }
 
   @Test
@@ -348,7 +339,8 @@ final class MinGlamStateAccountMalformedTests {
   static int policyCountOffset(final byte[] data) {
     final var stateAccount = StateAccount.read(data, 0);
     assertTrue(stateAccount.integrationAcls()[0].protocolPolicies().length > 0,
-        "the fixture's first integration ACL must carry a policy");
+        "the fixture's first integration ACL must carry a policy"
+    );
     return integrationsCountOffset(data) + Integer.BYTES + IntegrationAcl.PROTOCOL_POLICIES_OFFSET;
   }
 
@@ -361,7 +353,8 @@ final class MinGlamStateAccountMalformedTests {
   static int integrationPermissionsCountOffset(final byte[] data) {
     final var stateAccount = StateAccount.read(data, 0);
     assertTrue(stateAccount.delegateAcls()[0].integrationPermissions().length > 0,
-        "the fixture's first delegate must carry an integration permission");
+        "the fixture's first delegate must carry an integration permission"
+    );
     return delegatesCountOffset(data) + Integer.BYTES + DelegateAcl.INTEGRATION_PERMISSIONS_OFFSET;
   }
 

@@ -9,19 +9,8 @@ import systems.glam.services.tests.ResourceUtil;
 import java.io.IOException;
 import java.util.Arrays;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static systems.glam.services.state.MinGlamStateAccountMalformedTests.NEGATIVE_POLICY_DATA_LENGTH;
-import static systems.glam.services.state.MinGlamStateAccountMalformedTests.WRAPPING_PROTOCOL_PERMISSIONS_COUNT;
-import static systems.glam.services.state.MinGlamStateAccountMalformedTests.corrupted;
-import static systems.glam.services.state.MinGlamStateAccountMalformedTests.externalPositionsCountOffset;
-import static systems.glam.services.state.MinGlamStateAccountMalformedTests.integrationPermissionsCountOffset;
-import static systems.glam.services.state.MinGlamStateAccountMalformedTests.policyCountOffset;
-import static systems.glam.services.state.MinGlamStateAccountMalformedTests.policyDataLengthOffset;
-import static systems.glam.services.state.MinGlamStateAccountMalformedTests.protocolPermissionsCountOffset;
+import static org.junit.jupiter.api.Assertions.*;
+import static systems.glam.services.state.MinGlamStateAccountMalformedTests.*;
 
 /// Each seed of the `minGlamStateAccount` fuzz target holds the shape it is named for. A count
 /// seed is the very bytes its regression test in `MinGlamStateAccountMalformedTests` refuses.

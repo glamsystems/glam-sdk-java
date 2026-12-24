@@ -27,23 +27,11 @@ import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.AbstractList;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
-import java.util.concurrent.FutureTask;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
@@ -337,7 +325,8 @@ final class AccountFetcherTests {
       } catch (final InterruptedException e) {
         // nothing interrupts this thread
       }
-    }, "account-fetcher-deadline");
+    }, "account-fetcher-deadline"
+    );
     deadline.start();
     try {
       fetcher.run();
@@ -548,12 +537,13 @@ final class AccountFetcherTests {
     // holds the lock until it re-arms its window and parks: the lock is the seam,
     // and the heartbeat reads it at each tick
     final var fetcher = createReactiveFetcher(rpc, MILLISECONDS.toNanos(1), () -> {
-      if (!ticking.get().lock.isHeldByCurrentThread()) {
-        ticksWithoutTheLock.incrementAndGet();
-      }
-      ticks.incrementAndGet();
-      parked.countDown();
-    });
+          if (!ticking.get().lock.isHeldByCurrentThread()) {
+            ticksWithoutTheLock.incrementAndGet();
+          }
+          ticks.incrementAndGet();
+          parked.countDown();
+        }
+    );
     ticking.set(fetcher);
     final var consumer = new RecordingConsumer();
 
@@ -768,7 +758,8 @@ final class AccountFetcherTests {
     fetcher.queueUnique(List.of(first), consumer);
     fetcher.run();
     assertEquals(1, consumer.received.size(),
-        "a consumer whose batch was dropped must be heard again, not ignored forever");
+        "a consumer whose batch was dropped must be heard again, not ignored forever"
+    );
     assertFalse(((AccountFetcherImpl) fetcher).lock.isLocked());
   }
 
@@ -790,10 +781,11 @@ final class AccountFetcherTests {
     final var fetcherRef = new java.util.concurrent.atomic.AtomicReference<AccountFetcher>();
     final var recovered = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CompletableFuture<AccountResult>>();
     final var fetcher = createFetcher(rpc, Set.of(), withinTickBudget(() -> {
-      if (recovered.get() == null) {
-        recovered.set(fetcherRef.get().priorityQueue(List.of(present)));
-      }
-    }));
+          if (recovered.get() == null) {
+            recovered.set(fetcherRef.get().priorityQueue(List.of(present)));
+          }
+        })
+    );
     fetcherRef.set(fetcher);
 
     final var poisoned = fetcher.priorityQueue(List.of(present));
@@ -926,9 +918,10 @@ final class AccountFetcherTests {
     final var real = key(4);
     rpc.universe.put(zeroSlot, account(zeroSlot, 0L, new byte[]{1}));
     rpc.universe.put(nullContext, new AccountInfo<>(
-        nullContext, null, false, 0, SolanaAccounts.MAIN_NET.systemProgram(),
-        BigInteger.ZERO, 0, new byte[]{1}
-    ));
+            nullContext, null, false, 0, SolanaAccounts.MAIN_NET.systemProgram(),
+            BigInteger.ZERO, 0, new byte[]{1}
+        )
+    );
     rpc.universe.put(real, account(real, 7_777L, new byte[]{1}));
 
     final var fetcher = createFetcher(rpc, Set.of());
@@ -953,7 +946,8 @@ final class AccountFetcherTests {
     final var second = new RecordingConsumer();
     final var first = new RecordingConsumer() {
       @Override
-      public void accept(final List<AccountInfo<byte[]>> accounts, final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+      public void accept(final List<AccountInfo<byte[]>> accounts,
+                         final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
         super.accept(accounts, accountMap);
         if (received.size() == 1) {
           fetcher.queue(List.of(present), second);
@@ -985,7 +979,8 @@ final class AccountFetcherTests {
     final var second = new RecordingConsumer();
     final var firstConsumer = new RecordingConsumer() {
       @Override
-      public void accept(final List<AccountInfo<byte[]>> accounts, final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+      public void accept(final List<AccountInfo<byte[]>> accounts,
+                         final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
         super.accept(accounts, accountMap);
         if (received.size() == 1) {
           fetcher.queue(List.of(secondKey), second);
@@ -1061,7 +1056,8 @@ final class AccountFetcherTests {
     final var fetcher = createFetcher(rpc, Set.of());
     final var throwingListener = new RecordingConsumer() {
       @Override
-      public void accept(final List<AccountInfo<byte[]>> accounts, final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+      public void accept(final List<AccountInfo<byte[]>> accounts,
+                         final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
         throw new IllegalStateException("listener boom");
       }
     };
@@ -1072,19 +1068,23 @@ final class AccountFetcherTests {
     // each failure is its own, and the poll loop outlives all of them
     fetcher.listenToAll(throwingListener);
     fetcher.queueUnique(List.of(present), new RecordingConsumer() {
-      @Override
-      public void accept(final List<AccountInfo<byte[]>> accounts, final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
-        // queue the second cycle before dying, proving the loop continues past
-        fetcher.queue(List.of(secondKey), secondCycle);
-        throw new IllegalStateException("unique boom");
-      }
-    });
+          @Override
+          public void accept(final List<AccountInfo<byte[]>> accounts,
+                             final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+            // queue the second cycle before dying, proving the loop continues past
+            fetcher.queue(List.of(secondKey), secondCycle);
+            throw new IllegalStateException("unique boom");
+          }
+        }
+    );
     fetcher.queue(List.of(present), new RecordingConsumer() {
-      @Override
-      public void accept(final List<AccountInfo<byte[]>> accounts, final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
-        throw new IllegalStateException("batch boom");
-      }
-    });
+          @Override
+          public void accept(final List<AccountInfo<byte[]>> accounts,
+                             final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+            throw new IllegalStateException("batch boom");
+          }
+        }
+    );
     fetcher.queue(List.of(present), healthy);
 
     try (final var log = systems.glam.services.tests.LogCapture.attach(AccountFetcher.class.getName())) {
@@ -1127,7 +1127,8 @@ final class AccountFetcherTests {
     final var secondCycle = new RecordingConsumer();
     final var consumer = new RecordingConsumer() {
       @Override
-      public void accept(final List<AccountInfo<byte[]>> accounts, final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+      public void accept(final List<AccountInfo<byte[]>> accounts,
+                         final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
         received.add(accountMap);
         // drive a second cycle so the always-fetch base can be inspected
         fetcher.queue(List.of(tiny), secondCycle);
@@ -1267,7 +1268,8 @@ final class AccountFetcherTests {
       } catch (final InterruptedException e) {
         // nothing interrupts this thread
       }
-    }, "account-fetcher-cleanup");
+    }, "account-fetcher-cleanup"
+    );
     cleanup.setDaemon(true);
     worker.interrupt();
     cleanup.start();
@@ -1336,14 +1338,15 @@ final class AccountFetcherTests {
     // the quiet period is counted in passes rather than waited out on the clock
     final var quietPasses = new CountDownLatch(QUIET_POLLING_PASSES);
     final var fetcher = createFetcher(rpc, Set.of(always), () -> {
-      if (rpc.calls.size() == 1) {
-        quietPasses.countDown();
-      } else if (rpc.calls.size() >= rpc.interruptOnCall) {
-        // the sleep ahead of this tick reads that fetch's interrupt: a pass that lost its
-        // sleep reads none, and this throw is what ends it on its own thread
-        throw new AssertionError("the poller ticked after the fetch that interrupts it");
-      }
-    });
+          if (rpc.calls.size() == 1) {
+            quietPasses.countDown();
+          } else if (rpc.calls.size() >= rpc.interruptOnCall) {
+            // the sleep ahead of this tick reads that fetch's interrupt: a pass that lost its
+            // sleep reads none, and this throw is what ends it on its own thread
+            throw new AssertionError("the poller ticked after the fetch that interrupts it");
+          }
+        }
+    );
     final var consumer = new RecordingConsumer();
     final var lateConsumer = new RecordingConsumer();
 
@@ -1361,7 +1364,8 @@ final class AccountFetcherTests {
         // an empty queue means waiting, not free-running cycles of the
         // always-fetch keys
         assertTrue(quietPasses.await(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
-            "the first batch was never fetched, or the poller stopped polling after it");
+            "the first batch was never fetched, or the poller stopped polling after it"
+        );
         assertEquals(1, rpc.calls.size(), "the poller cycled on an empty queue");
 
         // late work is picked up by the polling sleep, no signal involved
@@ -1438,7 +1442,8 @@ final class AccountFetcherTests {
     // queue more work from inside the first cycle so a second cycle runs
     fetcher.listenToAll(new RecordingConsumer() {
       @Override
-      public void accept(final List<AccountInfo<byte[]>> accounts, final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+      public void accept(final List<AccountInfo<byte[]>> accounts,
+                         final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
         if (received.isEmpty()) {
           fetcher.queue(List.of(fresh), freshConsumer);
         }
@@ -1452,7 +1457,8 @@ final class AccountFetcherTests {
       // the second cycle, so exactly one warning ever fires
       assertEquals(1,
           log.messages().stream().filter(m -> m != null && m.contains("Ignoring batch")).count(),
-          () -> log.messages().toString());
+          () -> log.messages().toString()
+      );
     }
 
     assertTrue(oversizedConsumer.exceeded);
@@ -1952,7 +1958,8 @@ final class AccountFetcherTests {
     final var firstServed = new CountDownLatch(1);
     final var consumer = new RecordingConsumer() {
       @Override
-      public void accept(final List<AccountInfo<byte[]>> accounts, final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+      public void accept(final List<AccountInfo<byte[]>> accounts,
+                         final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
         servedAt[Math.min(received.size(), 1)] = System.nanoTime();
         super.accept(accounts, accountMap);
         firstServed.countDown();
@@ -1991,7 +1998,8 @@ final class AccountFetcherTests {
     final var fetcher = createFetcher(rpc, Set.of());
     final var consumer = new RecordingConsumer() {
       @Override
-      public void accept(final List<AccountInfo<byte[]>> accounts, final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+      public void accept(final List<AccountInfo<byte[]>> accounts,
+                         final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
         received.add(accountMap);
         if (received.size() == 1) {
           // being served must clear the unique guard, or this re-queue is
