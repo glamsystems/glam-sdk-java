@@ -76,6 +76,7 @@ public interface GlobalConfigCache extends Runnable {
             globalConfigUpdate, assetMetaMap,
             heartbeat
         );
+        queueMissingMints(assetMetaContexts, mintCache, accountFetcher, cache);
         return CompletableFuture.completedFuture(cache);
       }
     } else {
@@ -99,13 +100,6 @@ public interface GlobalConfigCache extends Runnable {
             slot, assetMetaContexts, data
         );
         persistGlobalConfig(globalConfigFilePath, data);
-        final var mintsNeeded = Arrays.stream(globalConfig.assetMetas()).<PublicKey>mapMulti((assetMeta, downstream) -> {
-          final var asset = assetMeta.asset();
-          final var mintContext = mintCache.get(asset);
-          if (mintContext == null) {
-            downstream.accept(asset);
-          }
-        }).toList();
         final var cache = new GlobalConfigCacheImpl(
             globalConfigFilePath,
             configProgram, globalConfigKey,
@@ -116,14 +110,25 @@ public interface GlobalConfigCache extends Runnable {
             globalConfigUpdate, assetMetaMap,
             heartbeat
         );
-        if (!mintsNeeded.isEmpty()) {
-          accountFetcher.priorityQueueBatchable(mintsNeeded, cache);
-        }
+        queueMissingMints(assetMetaContexts, mintCache, accountFetcher, cache);
         return cache;
       } else {
         throw new IllegalStateException("Unexpected GlobalConfig Account.");
       }
     });
+  }
+
+  private static void queueMissingMints(final AssetMetaContext[] assetMetaContexts,
+                                        final MintCache mintCache,
+                                        final AccountFetcher accountFetcher,
+                                        final GlobalConfigCacheImpl cache) {
+    final var mintsNeeded = Arrays.stream(assetMetaContexts)
+        .map(AssetMetaContext::asset)
+        .filter(mint -> mintCache.get(mint) == null)
+        .toList();
+    if (!mintsNeeded.isEmpty()) {
+      accountFetcher.priorityQueueBatchable(mintsNeeded, cache);
+    }
   }
 
   private static Map<PublicKey, AssetMetaContext[]> createMap(final AssetMetaContext[] assetMetaContexts) {

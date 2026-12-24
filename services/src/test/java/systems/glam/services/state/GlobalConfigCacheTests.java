@@ -17,6 +17,7 @@ import systems.glam.services.io.FileUtils;
 import systems.glam.services.mints.AssetMetaContext;
 import systems.glam.services.mints.MintCache;
 import systems.glam.services.mints.MintContext;
+import systems.glam.services.rpc.AccountConsumer;
 import systems.glam.services.tests.RecordingHeartbeat;
 import systems.glam.services.tests.ResourceUtil;
 import systems.glam.services.tests.Workers;
@@ -140,7 +141,7 @@ final class GlobalConfigCacheTests {
         SolanaAccounts.MAIN_NET,
         mintCache,
         null,
-        null,
+        recordingFetcher(new ArrayList<>()),
         Duration.ofSeconds(1)
     );
 
@@ -770,6 +771,11 @@ final class GlobalConfigCacheTests {
   }
 
   private static systems.glam.services.rpc.AccountFetcher recordingFetcher(final List<List<PublicKey>> queued) {
+    return recordingFetcher(queued, new ArrayList<>());
+  }
+
+  private static systems.glam.services.rpc.AccountFetcher recordingFetcher(final List<List<PublicKey>> queued,
+                                                                           final List<AccountConsumer> consumers) {
     return (systems.glam.services.rpc.AccountFetcher) java.lang.reflect.Proxy.newProxyInstance(
         systems.glam.services.rpc.AccountFetcher.class.getClassLoader(),
         new Class<?>[]{systems.glam.services.rpc.AccountFetcher.class},
@@ -777,6 +783,7 @@ final class GlobalConfigCacheTests {
           if (method.getName().equals("priorityQueueBatchable")) {
             @SuppressWarnings("unchecked") final var keys = (List<PublicKey>) args[0];
             queued.add(List.copyOf(keys));
+            consumers.add((AccountConsumer) args[1]);
             return null;
           }
           throw new UnsupportedOperationException(method.getName());
@@ -863,6 +870,36 @@ final class GlobalConfigCacheTests {
   }
 
   @Test
+  void aStartFromDiskFetchesTheMintsTheMintCacheIsMissing(@TempDir final Path tempDir) {
+    final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
+    GlobalConfigCacheImpl.persistGlobalConfig(globalConfigFile, globalConfigData);
+    final var assetMetas = GlobalConfig.read(GLOBAL_CONFIG_KEY, globalConfigData).assetMetas();
+    final var queued = new ArrayList<List<PublicKey>>();
+    final var consumers = new ArrayList<AccountConsumer>();
+    try (final var mintCache = MintCache.createCache(SolanaAccounts.MAIN_NET, tempDir.resolve("mints.bin"))) {
+      final var cache = GlobalConfigCache.initCache(
+          globalConfigFile,
+          GlamAccounts.MAIN_NET.configProgram(),
+          GLOBAL_CONFIG_KEY,
+          SolanaAccounts.MAIN_NET,
+          mintCache,
+          null,
+          recordingFetcher(queued, consumers),
+          Duration.ofSeconds(1)
+      ).join();
+      assertEquals(List.of(Arrays.stream(assetMetas).map(AssetMeta::asset).toList()), queued);
+
+      final var mintAccounts = Arrays.stream(assetMetas)
+          .map(assetMeta -> mintAccount(assetMeta.asset(), assetMeta.decimals()))
+          .toList();
+      consumers.getFirst().accept(mintAccounts, Map.of());
+      for (final var assetMeta : assetMetas) {
+        assertEquals(assetMeta.asset(), cache.topPriorityForMintChecked(assetMeta.asset()).asset());
+      }
+    }
+  }
+
+  @Test
   void initCacheRejectsAForeignOwnerOnFetch(@TempDir final Path tempDir) {
     final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir.resolve("fresh"), GLOBAL_CONFIG_KEY);
     final var cacheFuture = GlobalConfigCache.initCache(
@@ -929,7 +966,7 @@ final class GlobalConfigCacheTests {
         SolanaAccounts.MAIN_NET,
         NULL_MINT_CACHE,
         null,
-        null,
+        recordingFetcher(new ArrayList<>()),
         Duration.ofSeconds(1)
     ).join();
 
@@ -1745,6 +1782,9 @@ final class GlobalConfigCacheTests {
             onQueue.accept(consumerQueues.incrementAndGet());
             return null;
           }
+          if (method.getName().equals("priorityQueueBatchable")) {
+            return null; // the mints missing at the start
+          }
           throw new UnsupportedOperationException(method.getName());
         }
     );
@@ -1918,6 +1958,9 @@ final class GlobalConfigCacheTests {
         systems.glam.services.rpc.AccountFetcher.class.getClassLoader(),
         new Class<?>[]{systems.glam.services.rpc.AccountFetcher.class},
         (proxy, method, args) -> {
+          if (method.getName().equals("priorityQueueBatchable")) {
+            return null; // the mints missing at the start
+          }
           throw new IllegalStateException("fetcher down");
         }
     );
