@@ -94,7 +94,13 @@ final class StateAccountClientTests {
   }
 
   private static DelegateAcl delegateAcl(final PublicKey delegate, final IntegrationPermissions... permissions) {
-    return new DelegateAcl(delegate, permissions, Long.MAX_VALUE);
+    return delegateAcl(delegate, 0L, permissions);
+  }
+
+  private static DelegateAcl delegateAcl(final PublicKey delegate,
+                                         final long expiresAt,
+                                         final IntegrationPermissions... permissions) {
+    return new DelegateAcl(delegate, permissions, expiresAt);
   }
 
   private static StateAccountClient createClient(final StateAccount stateAccount) {
@@ -326,6 +332,96 @@ final class StateAccountClientTests {
     assertFalse(client.delegateHasPermissions(
         mintOnlyDelegate, Map.of(MINT_PROGRAM, Protocol.MINT.permissions(32L))
     ));
+  }
+
+  private static void assertGranted(final StateAccountClient client,
+                                    final PublicKey program,
+                                    final Protocol protocol,
+                                    final long permission) {
+    assertTrue(
+        client.delegateHasPermissions(DELEGATE, Map.of(program, protocol.permissions(permission))),
+        () -> protocol + " permission " + permission
+    );
+  }
+
+  private static StateAccountClient createClient(final DelegateAcl... delegateAcls) {
+    return createClient(stateAccount(
+        0, new IntegrationAcl[0], delegateAcls, notifyAndSettle(NoticePeriodType.Soft, TimeUnit.Second)
+    ));
+  }
+
+  @Test
+  void aProtocolListedTwiceGrantsWhatEitherEntryDoes() {
+    final int lending = Protocol.KAMINO_LENDING.protocolBitFlag();
+    final var client = createClient(delegateAcl(DELEGATE, grant(KAMINO_PROGRAM, lending, 8L, lending, 32L)));
+    assertGranted(client, KAMINO_PROGRAM, Protocol.KAMINO_LENDING, 8L);
+    assertGranted(client, KAMINO_PROGRAM, Protocol.KAMINO_LENDING, 32L);
+    assertFalse(client.delegateHasPermissions(
+        DELEGATE, Map.of(KAMINO_PROGRAM, Protocol.KAMINO_LENDING.permissions(16L))
+    ));
+  }
+
+  @Test
+  void aProgramListedTwiceGrantsWhatEitherEntryDoes() {
+    final var client = createClient(delegateAcl(
+        DELEGATE,
+        grant(KAMINO_PROGRAM, Protocol.KAMINO_LENDING.protocolBitFlag(), 8L),
+        grant(KAMINO_PROGRAM, Protocol.KAMINO_VAULTS.protocolBitFlag(), 2L),
+        grant(KAMINO_PROGRAM, Protocol.KAMINO_LENDING.protocolBitFlag(), 32L),
+        // an entry holding only a protocol bit the SDK does not know takes nothing away
+        grant(KAMINO_PROGRAM, Protocol.KAMINO_FARMS.protocolBitFlag() << 1, 3L)
+    ));
+    assertGranted(client, KAMINO_PROGRAM, Protocol.KAMINO_LENDING, 8L);
+    assertGranted(client, KAMINO_PROGRAM, Protocol.KAMINO_LENDING, 32L);
+    assertGranted(client, KAMINO_PROGRAM, Protocol.KAMINO_VAULTS, 2L);
+    assertFalse(client.delegateHasPermissions(
+        DELEGATE, Map.of(KAMINO_PROGRAM, Protocol.KAMINO_VAULTS.permissions(8L))
+    ));
+  }
+
+  @Test
+  void aDelegateListedTwiceHoldsWhatEitherEntryGrants() {
+    final var client = createClient(
+        delegateAcl(DELEGATE, grant(MINT_PROGRAM, Protocol.MINT.protocolBitFlag(), 32L)),
+        delegateAcl(
+            DELEGATE,
+            grant(MINT_PROGRAM, Protocol.MINT.protocolBitFlag(), 4L),
+            grant(SPL_PROGRAM, ExtSplConstants.PROTO_TOKEN, 1L)
+        )
+    );
+    assertGranted(client, MINT_PROGRAM, Protocol.MINT, 32L);
+    assertGranted(client, MINT_PROGRAM, Protocol.MINT, 4L);
+    assertGranted(client, SPL_PROGRAM, Protocol.TOKEN, 1L);
+    assertFalse(client.delegateHasPermissions(DELEGATE, Map.of(MINT_PROGRAM, Protocol.MINT.permissions(64L))));
+  }
+
+  @Test
+  void anEntryThatCanExpireIsNotCombinedWithOthers() {
+    final int mint = Protocol.MINT.protocolBitFlag();
+    final var fulfill = Map.of(MINT_PROGRAM, Protocol.MINT.permissions(32L));
+    final var other = Map.of(MINT_PROGRAM, Protocol.MINT.permissions(4L));
+    // long expired, and never to expire
+    for (final long expiresAt : new long[]{1L, Long.MAX_VALUE}) {
+      final var expiring = delegateAcl(DELEGATE, expiresAt, grant(MINT_PROGRAM, mint, 32L));
+      final var lasting = delegateAcl(DELEGATE, grant(MINT_PROGRAM, mint, 4L));
+
+      final var lastingLast = createClient(expiring, lasting);
+      assertFalse(lastingLast.delegateHasPermissions(DELEGATE, fulfill));
+      assertTrue(lastingLast.delegateHasPermissions(DELEGATE, other));
+
+      final var expiringLast = createClient(lasting, expiring);
+      assertTrue(expiringLast.delegateHasPermissions(DELEGATE, fulfill));
+      assertFalse(expiringLast.delegateHasPermissions(DELEGATE, other));
+
+      final var bothExpiring = createClient(expiring, delegateAcl(DELEGATE, 2L, grant(MINT_PROGRAM, mint, 4L)));
+      assertFalse(bothExpiring.delegateHasPermissions(DELEGATE, fulfill));
+      assertTrue(bothExpiring.delegateHasPermissions(DELEGATE, other));
+
+      // the lasting entries on either side of it still add up
+      final var between = createClient(lasting, expiring, delegateAcl(DELEGATE, grant(MINT_PROGRAM, mint, 8L)));
+      assertFalse(between.delegateHasPermissions(DELEGATE, fulfill));
+      assertTrue(between.delegateHasPermissions(DELEGATE, Map.of(MINT_PROGRAM, Protocol.MINT.permissions(4L, 8L))));
+    }
   }
 
   @Test

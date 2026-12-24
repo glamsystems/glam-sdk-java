@@ -3,6 +3,8 @@ package systems.glam.sdk;
 import software.sava.core.accounts.ProgramDerivedAddress;
 import software.sava.core.accounts.PublicKey;
 
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.Map;
 
 import static systems.glam.sdk.idl.programs.glam.kamino.gen.ExtKaminoConstants.PROTO_KAMINO_LENDING;
@@ -26,6 +28,32 @@ public abstract class BaseStateAccountClient implements StateAccountClient {
     this.name = GlamUtil.parseFixLengthString(name);
     this.escrowAccount = escrowAccount;
     this.delegatePermissions = delegatePermissions;
+  }
+
+  /// Where the permissions of a delegate's next entry go. A state account can list a delegate more
+  /// than once, and the GLAM programs accept a permission that any entry grants until that entry
+  /// expires. Entries that never expire therefore add up. One that can expire stays on its own: a
+  /// combined mask would not say which of its permissions have expired.
+  static Map<PublicKey, Map<Protocol, ProtocolPermissions>> entryPermissions(
+      final Map<PublicKey, Map<PublicKey, Map<Protocol, ProtocolPermissions>>> delegatePermissions,
+      final Map<PublicKey, Map<PublicKey, Map<Protocol, ProtocolPermissions>>> lastingPermissions,
+      final PublicKey delegate,
+      final long expiresAt) {
+    final Map<PublicKey, Map<Protocol, ProtocolPermissions>> permissions = expiresAt == 0
+        ? lastingPermissions.computeIfAbsent(delegate, _ -> new HashMap<>())
+        : new HashMap<>();
+    delegatePermissions.put(delegate, permissions);
+    return permissions;
+  }
+
+  /// Adds to what the entry already grants: it can list a program or a protocol more than once.
+  static void addPermissions(final Map<PublicKey, Map<Protocol, ProtocolPermissions>> delegatePermissions,
+                             final PublicKey integrationProgram,
+                             final ProtocolPermissions permissions) {
+    delegatePermissions.computeIfAbsent(integrationProgram, _ -> new EnumMap<>(Protocol.class)).merge(
+        permissions.protocol(), permissions,
+        (held, added) -> added.protocol().permissions(held.permissionMask(), added.permissionMask())
+    );
   }
 
   @Override

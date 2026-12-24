@@ -14,6 +14,10 @@ import systems.glam.sdk.idl.programs.glam.staging.marginfi.gen.ExtMarginfiPDAs;
 import systems.glam.sdk.idl.programs.glam.staging.nt.gen.ExtNeutralPDAs;
 import systems.glam.sdk.idl.programs.glam.staging.orca.gen.ExtOrcaPDAs;
 import systems.glam.sdk.idl.programs.glam.staging.phoenix.gen.ExtPhoenixPDAs;
+import systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.DelegateAcl;
+import systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.IntegrationPermissions;
+import systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.ProtocolPermissions;
+import systems.glam.sdk.idl.programs.glam.staging.protocol.gen.types.StateAccount;
 import systems.glam.sdk.idl.programs.glam.staging.registered_positions.gen.ExtRpiPDAs;
 
 import java.math.BigInteger;
@@ -287,6 +291,87 @@ final class GlamStagingAccountClientTests {
     assertTrue(GlamAccountClient.isDelegated(
         systems.glam.sdk.idl.programs.glam.protocol.gen.types.StateAccount.read(STATE_KEY, stateData),
         mintDelegate
+    ));
+  }
+
+  private static ProtocolPermissions grant(final Protocol protocol, final long permission) {
+    return new ProtocolPermissions(protocol.protocolBitFlag(), permission);
+  }
+
+  private static DelegateAcl delegateAcl(final PublicKey delegate, final IntegrationPermissions... permissions) {
+    return new DelegateAcl(delegate, permissions, 0L);
+  }
+
+  private static IntegrationPermissions mintGrant(final long permission) {
+    return new IntegrationPermissions(STAGING.mintProgram(), new ProtocolPermissions[]{grant(Protocol.MINT, permission)});
+  }
+
+  /// The real staging account with `delegateAcls` in place of its own.
+  private static StateAccountClient createStateAccountClient(final DelegateAcl... delegateAcls) {
+    final var state = StateAccount.read(STATE_KEY, Base64.getDecoder().decode(StateAccountFixture.BASE64.stripTrailing()));
+    final byte[] stateData = new StateAccount(
+        state._address(), state.discriminator(), state.accountType(), state.enabled(), state.vault(), state.owner(),
+        state.portfolioManagerName(), state.created(),
+        state.baseAssetMint(), state.baseAssetDecimals(), state.baseAssetTokenProgram(),
+        state.name(), state.timelockDuration(), state.timelockExpiresAt(),
+        state.mint(), state.assets(), state.integrationAcls(), delegateAcls,
+        state.externalPositions(), state.pricedProtocols(), state.params()
+    ).write();
+    return createClient().createStateAccountClient(new AccountInfo<>(
+        STATE_KEY, new Context(123L, null), false, 0,
+        STAGING.protocolProgram(), BigInteger.ZERO, 0, stateData
+    ));
+  }
+
+  @Test
+  void everyEntryOfARepeatedDelegateGrantCounts() {
+    final var protocolTwice = key(1);
+    final var programTwice = key(2);
+    final var delegateTwice = key(3);
+    final var mintProgram = STAGING.mintProgram();
+    final var kaminoProgram = STAGING.kaminoIntegrationProgram();
+    final var client = createStateAccountClient(
+        delegateAcl(protocolTwice, new IntegrationPermissions(mintProgram, new ProtocolPermissions[]{
+            grant(Protocol.MINT, 32L), grant(Protocol.MINT, 4L)
+        })),
+        delegateAcl(
+            programTwice,
+            new IntegrationPermissions(kaminoProgram, new ProtocolPermissions[]{grant(Protocol.KAMINO_LENDING, 8L)}),
+            new IntegrationPermissions(kaminoProgram, new ProtocolPermissions[]{grant(Protocol.KAMINO_VAULTS, 2L)}),
+            // an entry holding only a protocol bit the SDK does not know takes nothing away
+            new IntegrationPermissions(kaminoProgram, new ProtocolPermissions[]{
+                new ProtocolPermissions(Protocol.KAMINO_FARMS.protocolBitFlag() << 1, 3L)
+            })
+        ),
+        delegateAcl(delegateTwice, new IntegrationPermissions(mintProgram, new ProtocolPermissions[]{grant(Protocol.MINT, 32L)})),
+        delegateAcl(delegateTwice, new IntegrationPermissions(mintProgram, new ProtocolPermissions[]{grant(Protocol.MINT, 4L)}))
+    );
+
+    for (final var delegate : List.of(protocolTwice, delegateTwice)) {
+      assertTrue(client.delegateHasPermissions(delegate, Map.of(mintProgram, Protocol.MINT.permissions(32L))));
+      assertTrue(client.delegateHasPermissions(delegate, Map.of(mintProgram, Protocol.MINT.permissions(4L))));
+      assertFalse(client.delegateHasPermissions(delegate, Map.of(mintProgram, Protocol.MINT.permissions(64L))));
+    }
+    assertTrue(client.delegateHasPermissions(programTwice, Map.of(kaminoProgram, Protocol.KAMINO_LENDING.permissions(8L))));
+    assertTrue(client.delegateHasPermissions(programTwice, Map.of(kaminoProgram, Protocol.KAMINO_VAULTS.permissions(2L))));
+    assertFalse(client.delegateHasPermissions(programTwice, Map.of(kaminoProgram, Protocol.KAMINO_VAULTS.permissions(8L))));
+  }
+
+  @Test
+  void anEntryThatCanExpireIsNotCombinedWithOthers() {
+    final var expiring = new DelegateAcl(key(1), new IntegrationPermissions[]{mintGrant(32L)}, 1L);
+    final var lasting = delegateAcl(key(1), mintGrant(4L));
+    final var fulfill = Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(32L));
+    final var others = Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(4L, 8L));
+
+    final var lastingLast = createStateAccountClient(lasting, expiring, delegateAcl(key(1), mintGrant(8L)));
+    assertFalse(lastingLast.delegateHasPermissions(key(1), fulfill));
+    assertTrue(lastingLast.delegateHasPermissions(key(1), others));
+
+    final var expiringLast = createStateAccountClient(lasting, expiring);
+    assertTrue(expiringLast.delegateHasPermissions(key(1), fulfill));
+    assertFalse(expiringLast.delegateHasPermissions(
+        key(1), Map.of(STAGING.mintProgram(), Protocol.MINT.permissions(4L))
     ));
   }
 
