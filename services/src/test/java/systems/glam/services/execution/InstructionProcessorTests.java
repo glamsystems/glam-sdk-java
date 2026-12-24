@@ -35,6 +35,7 @@ import software.sava.services.solana.transactions.SimulationFutures;
 import software.sava.services.solana.transactions.TxMonitorConfig;
 import software.sava.services.solana.transactions.TxMonitorService;
 import software.sava.services.solana.transactions.TxMonitorStoppedException;
+import systems.comodal.jsoniter.JsonIterator;
 import systems.glam.sdk.GlamAccounts;
 import systems.glam.services.tests.LogCapture;
 import systems.glam.services.tests.Workers;
@@ -415,6 +416,29 @@ final class InstructionProcessorTests {
     }
     assertEquals(1, notify.messages.size());
     assertTrue(notify.messages.getFirst().contains("test Failed"), notify.messages.getFirst());
+  }
+
+  /// sava's parser keeps a null in the node's log array; the failure is reported all the same.
+  @Test
+  void aNullLogLineDoesNotReplaceTheReportOfAFailedSimulation() throws InterruptedException {
+    final var simulation = TxSimulation.parse(JsonIterator.parse("""
+        {"err": {"InstructionError": [0, "GenericError"]}, "logs": ["Program log: before", null, "Program log: after"]}"""));
+    final var service = new ScriptedService();
+    final var notify = new RecordingNotify();
+    service.script.add(batch -> new TransactionResult(
+        batch, true, 200_000, 1L, Transaction.createTx(FEE_PAYER, List.copyOf(batch)), 100, simulation, simulation.error(), null, null
+    ));
+    final var instructions = new ArrayList<>(List.of(instruction(1, 2)));
+
+    try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
+      assertFalse(processor(service, notify).processInstructions("test", instructions));
+      log.assertLogged(Level.WARNING, "test Failed");
+    }
+    assertEquals(1, notify.messages.size());
+    final var page = notify.messages.getFirst();
+    final var logs = JsonIterator.parse(page.substring(page.indexOf('{'))).skipUntil("logs").readList(JsonIterator::readString);
+    assertEquals(List.of("Program log: before", "null", "Program log: after"), logs);
+    assertTrue(instructions.isEmpty(), "the failed batch is dropped");
   }
 
   @Test

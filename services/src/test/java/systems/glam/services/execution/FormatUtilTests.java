@@ -4,7 +4,10 @@ import org.junit.jupiter.api.Test;
 import software.sava.core.accounts.PublicKey;
 import software.sava.core.accounts.meta.AccountMeta;
 import software.sava.core.tx.Instruction;
+import systems.comodal.jsoniter.JsonIterator;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 
@@ -71,6 +74,79 @@ final class FormatUtilTests {
     assertEquals("", FormatUtil.formatLogs(List.of()));
     final var formatted = FormatUtil.formatLogs(List.of("log one", "log two"));
     assertEquals("\n    \"log one\",\n    \"log two\"", formatted);
+    assertEquals(
+        "\n    \"Program log: \\\"a\\\\b\\\"\\n\"",
+        FormatUtil.formatLogs(List.of("Program log: \"a\\b\"\n"))
+    );
+  }
+
+  /// Text a report does not control: a log, an exception's message, an error an RPC node named.
+  private static final String RAW_TEXT = "say \"hi\", \\ and\n\ta new line";
+  private static final String ESCAPED_TEXT = "say \\\"hi\\\", \\\\ and\\n\\ta new line";
+
+  /// Compares the exact text: the parser below also accepts a raw line break inside a string.
+  private static void assertEscaped(final String report, final String name, final String rawText) {
+    assertTrue(rawText.contains(RAW_TEXT), rawText);
+    final var escaped = '"' + name + "\": \"" + rawText.replace(RAW_TEXT, ESCAPED_TEXT) + '"';
+    assertTrue(report.contains(escaped), report);
+  }
+
+  private static String field(final String report, final String... path) {
+    final var ji = JsonIterator.parse(report);
+    for (final var name : path) {
+      assertNotNull(ji.skipUntil(name), () -> name + " in " + report);
+    }
+    return ji.readString();
+  }
+
+  private static List<String> logs(final String report) {
+    final var logs = new ArrayList<String>();
+    for (final var ji = JsonIterator.parse(report).skipUntil("logs"); ji.readArray(); ) {
+      logs.add(ji.readString());
+    }
+    return logs;
+  }
+
+  /// The text is escaped wherever a report carries it, and the fields after it still read.
+  @Test
+  void reportsEscapeTheirText() {
+    final var rawLogs = List.of(RAW_TEXT, "Program log: x");
+
+    final var exception = FormatUtil.formatInstructionException(RAW_TEXT, List.of(ix()));
+    assertEscaped(exception, "e", RAW_TEXT);
+    final var instructions = JsonIterator.parse(exception).skipUntil("ix");
+    assertTrue(instructions.readArray());
+    assertEquals(key(1).toBase58(), instructions.skipUntil("p").readString());
+
+    final var tx = transaction();
+    final var simulated = FormatUtil.formatSimulation(RAW_TEXT, tx, simulation(rawLogs));
+    assertEscaped(simulated, "event", RAW_TEXT);
+    assertEquals(tx.base64EncodeToString(), field(simulated, "tx"));
+    assertEquals(rawLogs, logs(simulated));
+
+    final var ixError = new software.sava.rpc.json.http.response.TransactionError.InstructionError(
+        0, new software.sava.rpc.json.http.response.IxError.Unknown(RAW_TEXT));
+    final var failedIx = FormatUtil.formatTransactionResult(result(ixError, simulation(rawLogs), RAW_TEXT));
+    assertEquals(rawLogs, logs(failedIx));
+    assertEscaped(failedIx, "sig", RAW_TEXT);
+    assertEquals(tx.base64EncodeToString(), field(failedIx, "tx"));
+    assertEquals(key(1).toBase58(), field(failedIx, "failedIx", "programId"));
+    assertEscaped(failedIx, "error", ixError.toString());
+
+    final var txError = new software.sava.rpc.json.http.response.TransactionError.Unknown(RAW_TEXT);
+    final var failedTx = FormatUtil.formatTransactionResult(result(txError, null, null));
+    assertEscaped(failedTx, "error", txError.toString());
+
+    final var succeeded = FormatUtil.formatTransactionResult(result(null, null, RAW_TEXT));
+    assertEscaped(succeeded, "sig", RAW_TEXT);
+  }
+
+  /// A report describes a failure, so a missing text must not become one.
+  @Test
+  void aNullTextRendersInsteadOfThrowing() {
+    assertEquals("\n    \"a\",\n    \"null\"", FormatUtil.formatLogs(Arrays.asList("a", null)));
+    assertEquals("null", field(FormatUtil.formatInstructionException(null, List.of(ix())), "e"));
+    assertEquals("null", field(FormatUtil.formatSimulation(null, transaction(), simulation(List.of())), "event"));
   }
 
   private static software.sava.rpc.json.http.response.TxSimulation simulation(final List<String> logs) {

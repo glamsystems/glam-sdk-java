@@ -7,6 +7,7 @@ import software.sava.rpc.json.http.response.IxError;
 import software.sava.rpc.json.http.response.TransactionError;
 import software.sava.rpc.json.http.response.TxSimulation;
 import software.sava.services.solana.transactions.TransactionResult;
+import systems.comodal.jsoniter.JIUtil;
 import systems.glam.sdk.idl.programs.glam.protocol.gen.GlamProtocolError;
 
 import java.time.Duration;
@@ -17,6 +18,11 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 public final class FormatUtil {
+
+  /// A null text renders as "null": a report describes a failure and must not throw one of its own.
+  private static String escape(final String text) {
+    return JIUtil.escapeJson(String.valueOf(text));
+  }
 
   public static String formatAccounts(final Instruction instruction) {
     return instruction.accounts().stream()
@@ -55,7 +61,7 @@ public final class FormatUtil {
               ]
             }
             """,
-        event,
+        escape(event),
         formatInstructions(instructions)
     );
   }
@@ -63,7 +69,7 @@ public final class FormatUtil {
   public static String formatLogs(final Collection<String> logs) {
     return logs.isEmpty()
         ? ""
-        : logs.stream().collect(Collectors.joining("\",\n    \"", "\n    \"", "\""));
+        : logs.stream().map(FormatUtil::escape).collect(Collectors.joining("\",\n    \"", "\n    \"", "\""));
   }
 
   public static String formatSimulation(final String event,
@@ -80,7 +86,7 @@ public final class FormatUtil {
               ]
             }
             """,
-        event,
+        escape(event),
         tx.base64EncodeToString(),
         formatLogs(txSimulation.logs()),
         formatInstructions(tx.instructions())
@@ -100,7 +106,7 @@ public final class FormatUtil {
     final var formattedSig = transactionResult.formattedSig();
     final var sig = formattedSig == null || formattedSig.isBlank()
         ? "null"
-        : '"' + formattedSig + '"';
+        : '"' + escape(formattedSig) + '"';
     final var error = transactionResult.error();
     if (error != null) {
       final var simulation = transactionResult.txSimulation();
@@ -152,12 +158,12 @@ public final class FormatUtil {
             index,
             failedInstruction.programId().publicKey(),
             formatAccounts(failedInstruction),
-            errorMsg
+            escape(errorMsg)
         ));
       } else {
         builder.append(String.format("""
               "error": "%s"
-            }""", error
+            }""", escape(error.toString())
         ));
       }
       return builder.toString().indent(1);
