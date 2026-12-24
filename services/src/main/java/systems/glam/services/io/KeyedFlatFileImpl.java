@@ -38,9 +38,7 @@ final class KeyedFlatFileImpl<E extends SerDe> implements KeyedFlatFile<E> {
     entry.write(data, 0);
     lock.lock();
     try {
-      fileChannel.position(fileChannel.size());
-      fileChannel.write(ByteBuffer.wrap(data));
-      fileChannel.force(false);
+      write(data, entriesSize(), false);
     } catch (final IOException ex) {
       throw new UncheckedIOException(ex);
     } finally {
@@ -48,11 +46,43 @@ final class KeyedFlatFileImpl<E extends SerDe> implements KeyedFlatFile<E> {
     }
   }
 
+  /// The size of the whole entries, without part of one that a failed write could not take back.
+  private long entriesSize() throws IOException {
+    final long size = fileChannel.size();
+    return size - (size % entrySize);
+  }
+
+  /// A write that fails ends the file at `offset`: part of an entry left behind would misalign every
+  /// entry appended after it. One that fails before its first byte leaves the entries as they were.
+  /// An append does not end the file at its entry, because another handle may have appended since.
+  private void write(final byte[] data, final long offset, final boolean endFile) throws IOException {
+    final var buffer = ByteBuffer.wrap(data);
+    try {
+      fileChannel.position(offset);
+      while (buffer.hasRemaining()) {
+        if (fileChannel.write(buffer) == 0) {
+          throw new IOException("No bytes written to " + filePath);
+        }
+      }
+      if (endFile) {
+        fileChannel.truncate(fileChannel.position());
+      }
+      fileChannel.force(false);
+    } catch (final IOException ex) {
+      try {
+        fileChannel.truncate(buffer.position() == 0 ? entriesSize() : offset);
+      } catch (final IOException truncateFailure) {
+        ex.addSuppressed(truncateFailure);
+      }
+      throw ex;
+    }
+  }
+
   @Override
   public int deleteEntry(final byte[] key, final E removed) {
     lock.lock();
     try {
-      long fileSize = fileChannel.size();
+      long fileSize = entriesSize();
       if (fileSize == 0) {
         return 0;
       }
@@ -108,10 +138,7 @@ final class KeyedFlatFileImpl<E extends SerDe> implements KeyedFlatFile<E> {
   public void overwriteFile(final byte[] data) {
     lock.lock();
     try {
-      fileChannel.position(0);
-      fileChannel.write(ByteBuffer.wrap(data));
-      fileChannel.truncate(fileChannel.position());
-      fileChannel.force(false);
+      write(data, 0, true);
     } catch (final IOException ex) {
       throw new UncheckedIOException(ex);
     } finally {
