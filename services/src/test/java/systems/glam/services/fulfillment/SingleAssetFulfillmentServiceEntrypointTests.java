@@ -3,10 +3,14 @@ package systems.glam.services.fulfillment;
 import org.junit.jupiter.api.Test;
 import software.sava.core.accounts.PublicKey;
 import software.sava.core.accounts.SolanaAccounts;
+import software.sava.core.accounts.meta.AccountMeta;
 import software.sava.core.accounts.sysvar.Clock;
+import software.sava.core.tx.Instruction;
+import software.sava.rpc.json.http.response.LatestBlockHash;
 import software.sava.rpc.json.http.ws.SolanaRpcWebsocket;
 import software.sava.services.core.net.http.NotifyClient;
 import software.sava.services.solana.epoch.EpochInfoService;
+import software.sava.services.solana.transactions.TransactionResult;
 import software.sava.services.solana.transactions.TxMonitorService;
 import software.sava.services.solana.websocket.WebSocketManager;
 import systems.glam.sdk.GlamAccounts;
@@ -15,16 +19,17 @@ import systems.glam.sdk.StateAccountClient;
 import systems.glam.sdk.idl.programs.glam.mint.gen.GlamMintConstants;
 import systems.glam.sdk.idl.programs.glam.protocol.gen.types.*;
 import systems.glam.services.tests.LogCapture;
+import systems.glam.services.tests.RpcCallers;
+import systems.glam.services.tests.UnsentTransactions;
 import systems.glam.services.tests.Workers;
 
 import java.lang.reflect.Proxy;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-import java.util.Map;
+import java.math.BigDecimal;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
@@ -38,6 +43,66 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
   @Test
   void dryRunDefaultsOff() {
     assertFalse(SingleAssetFulfillmentServiceEntrypoint.DRY_RUN);
+  }
+
+  /// The switch is read under the module's name or, on the class path, whose module has none, the
+  /// package's.
+  @Test
+  void dryRunIsKeyedByTheModuleOrOnTheClassPathByThePackage() {
+    final var packageName = SingleAssetFulfillmentServiceEntrypoint.class.getPackageName();
+    assertEquals(
+        "java.base.dry_run",
+        SingleAssetFulfillmentServiceEntrypoint.dryRunKey(Object.class.getModule(), packageName)
+    );
+    assertEquals(
+        "systems.glam.services.fulfillment.dry_run",
+        SingleAssetFulfillmentServiceEntrypoint.dryRunKey(ClassLoader.getSystemClassLoader().getUnnamedModule(), packageName)
+    );
+  }
+
+  /// Processes one instruction with the service of a dry or a real run, which is given everything a
+  /// send takes.
+  private static TransactionResult process(final boolean dryRun,
+                                           final UnsentTransactions transactions) throws InterruptedException {
+    final var txMonitorService = (TxMonitorService) Proxy.newProxyInstance(
+        TxMonitorService.class.getClassLoader(),
+        new Class<?>[]{TxMonitorService.class},
+        (_, method, _) -> {
+          if (method.getName().equals("stopped")) {
+            return false;
+          }
+          throw new AssertionError("nothing is sent, but the monitor's " + method.getName() + " was called");
+        }
+    );
+    final var instruction = Instruction.createInstruction(
+        AccountMeta.createInvoked(STATE_KEY), List.of(AccountMeta.createRead(OWNER)), new byte[]{1}
+    );
+    try (final var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      final var rpcCaller = RpcCallers.answering(executor, (method, _) -> {
+            assertEquals("getLatestBlockHash", method);
+            return new LatestBlockHash(null, STATE_KEY.toBase58(), 8_642L);
+          }
+      );
+      return SingleAssetFulfillmentServiceEntrypoint.instructionService(
+          dryRun, rpcCaller, transactions.processor, null, null, txMonitorService
+      ).processInstructions(List.of(instruction), BigDecimal.valueOf(42_000), 3, "test");
+    }
+  }
+
+  @Test
+  void aDryRunNeitherSignsNorSends() throws InterruptedException {
+    final var transactions = UnsentTransactions.simulating(FEE_PAYER);
+    final var result = process(true, transactions);
+    assertNull(result.error());
+    assertNull(result.sig());
+    assertEquals(List.of("simulateAndEstimate"), transactions.calls);
+  }
+
+  @Test
+  void aRealRunSends() {
+    final var transactions = UnsentTransactions.simulating(FEE_PAYER);
+    assertThrows(AssertionError.class, () -> process(false, transactions));
+    assertEquals("signAndSendTx", transactions.calls.getLast());
   }
 
   private static final PublicKey FEE_PAYER =

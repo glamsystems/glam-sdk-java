@@ -323,11 +323,13 @@ public record InstructionProcessorImpl(TransactionProcessor transactionProcessor
         post(WARNING, event, msg, null);
         return false;
       } else {
+        // whatever was sent has a signature
+        final var outcome = txResult.sig() == null ? "simulated only, nothing was sent" : "Success";
         logger.log(INFO, String.format("""
-                    %s Success
+                    %s %s
                     %s
                     """,
-                logContext, formattedTxResult
+                logContext, outcome, formattedTxResult
             )
         );
         if (instructions.isEmpty()) {

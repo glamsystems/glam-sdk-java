@@ -172,9 +172,32 @@ final class InstructionProcessorTests {
     try (final var log = systems.glam.services.tests.LogCapture.attach(InstructionProcessorImpl.class.getName())) {
       assertTrue(processor(service, notify).processInstructions("test", instructions));
       log.assertLogged("test Success");
+      assertTrue(log.messages().stream().noneMatch(m -> m.contains("simulated")), () -> log.messages().toString());
     }
     assertEquals(List.of(2), service.batchSizes);
     assertTrue(instructions.isEmpty(), "the processed batch must drain the caller's list");
+    assertTrue(notify.messages.isEmpty(), () -> notify.messages.toString());
+  }
+
+  /// A result with neither an error nor a signature is a simulation nothing was sent for: its batch
+  /// is drained like a landed one, and the log must not read as if it had landed.
+  @Test
+  void aBatchThatWasOnlySimulatedIsNotReportedAsASuccess() throws InterruptedException {
+    final var service = new ScriptedService();
+    final var notify = new RecordingNotify();
+    final Function<List<Instruction>, TransactionResult> simulated = batch -> new TransactionResult(
+        batch, false, 200_000, 1L, Transaction.createTx(FEE_PAYER, List.copyOf(batch)), 100, SIMULATION, null, null, null
+    );
+    service.script.addAll(List.of(simulated, simulated));
+    final var instructions = new ArrayList<>(List.of(instruction(1, 40), instruction(2, 40)));
+
+    try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
+      assertTrue(processor(service, notify).processInstructions("test", instructions));
+      log.assertLogged(Level.INFO, "test simulated only, nothing was sent");
+      assertTrue(log.messages().stream().noneMatch(m -> m.contains("Success")), () -> log.messages().toString());
+    }
+    assertEquals(List.of(1, 1), service.batchSizes);
+    assertTrue(instructions.isEmpty(), "the simulated batches must drain the caller's list");
     assertTrue(notify.messages.isEmpty(), () -> notify.messages.toString());
   }
 

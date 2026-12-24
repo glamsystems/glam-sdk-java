@@ -2,16 +2,20 @@ package systems.glam.services.fulfillment;
 
 import software.sava.core.accounts.PublicKey;
 import software.sava.core.accounts.sysvar.Clock;
+import software.sava.idl.clients.spl.SPLClient;
 import software.sava.rpc.json.http.response.AccountInfo;
 import software.sava.rpc.json.http.ws.SolanaRpcWebsocket;
 import software.sava.services.core.config.ServiceConfigUtil;
 import software.sava.services.core.net.http.NotifyClient;
 import software.sava.services.solana.epoch.EpochInfoService;
+import software.sava.services.solana.remote.call.RpcCaller;
 import software.sava.services.solana.transactions.InstructionService;
+import software.sava.services.solana.transactions.TransactionProcessor;
 import software.sava.services.solana.transactions.TxMonitorService;
 import software.sava.services.solana.websocket.WebSocketManager;
 import systems.glam.sdk.*;
 import systems.glam.sdk.idl.programs.glam.mint.gen.GlamMintConstants;
+import systems.glam.services.execution.DryRunInstructionService;
 import systems.glam.services.execution.Pages;
 import systems.glam.services.fulfillment.config.FulfillmentServiceConfig;
 import systems.glam.services.mints.MintContext;
@@ -33,14 +37,29 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
                                                       FulfillmentService fulfillmentService) implements Runnable {
 
   private static final System.Logger logger = System.getLogger(SingleAssetFulfillmentServiceEntrypoint.class.getName());
+  /// Whether the service only simulates its transactions, and never signs or sends one: set by the
+  /// system property `systems.glam.services.dry_run=true`, or on the class path, where the module has
+  /// no name, by `systems.glam.services.fulfillment.dry_run=true`.
   public static final boolean DRY_RUN;
 
   static {
-    final var module = SingleAssetFulfillmentServiceEntrypoint.class.getModule();
-    final var propertyKey = (module == null
-        ? SingleAssetFulfillmentServiceEntrypoint.class.getPackageName()
-        : module.getName()) + ".dry_run";
-    DRY_RUN = Boolean.parseBoolean(System.getProperty(propertyKey, "false"));
+    final var entrypoint = SingleAssetFulfillmentServiceEntrypoint.class;
+    DRY_RUN = Boolean.parseBoolean(System.getProperty(dryRunKey(entrypoint.getModule(), entrypoint.getPackageName()), "false"));
+  }
+
+  static String dryRunKey(final Module module, final String packageName) {
+    return (module.isNamed() ? module.getName() : packageName) + ".dry_run";
+  }
+
+  static InstructionService instructionService(final boolean dryRun,
+                                               final RpcCaller rpcCaller,
+                                               final TransactionProcessor transactionProcessor,
+                                               final SPLClient splClient,
+                                               final EpochInfoService epochInfoService,
+                                               final TxMonitorService txMonitorService) {
+    return dryRun
+        ? new DryRunInstructionService(transactionProcessor)
+        : InstructionService.createService(rpcCaller, transactionProcessor, splClient, epochInfoService, txMonitorService);
   }
 
   static void main() {
@@ -195,7 +214,8 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
     );
 
     final var splClient = glamAccountClient.splClient();
-    final var instructionService = InstructionService.createService(
+    final var instructionService = instructionService(
+        DRY_RUN,
         rpcCaller,
         transactionProcessor,
         splClient,

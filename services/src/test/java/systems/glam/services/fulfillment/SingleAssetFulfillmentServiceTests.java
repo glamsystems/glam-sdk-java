@@ -17,14 +17,17 @@ import systems.glam.sdk.idl.programs.glam.mint.gen.types.PendingRequest;
 import systems.glam.sdk.idl.programs.glam.mint.gen.types.RequestQueue;
 import systems.glam.sdk.idl.programs.glam.mint.gen.types.RequestType;
 import systems.glam.sdk.idl.programs.glam.protocol.gen.types.*;
+import systems.glam.services.execution.DryRunInstructionService;
 import systems.glam.services.execution.ExecutionServiceContext;
 import systems.glam.services.execution.InstructionProcessor;
 import systems.glam.services.fulfillment.accounting.RedemptionSummary;
 import systems.glam.services.mints.MintContext;
 import systems.glam.services.tests.LogCapture;
+import systems.glam.services.tests.UnsentTransactions;
 import systems.glam.services.tests.Workers;
 
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -133,6 +136,8 @@ final class SingleAssetFulfillmentServiceTests {
     /// balance then takes the interrupt into the wait.
     boolean interruptOnFeePayerRead;
     final ArrayDeque<Boolean> processResults = new ArrayDeque<>();
+    /// Processes each batch once it is recorded, in place of the scripted results; null for those.
+    InstructionProcessor instructionProcessor;
     final List<String> processedContexts = new ArrayList<>();
     final List<List<Instruction>> processedBatches = new ArrayList<>();
     final List<Long> backoffs = new ArrayList<>();
@@ -232,10 +237,13 @@ final class SingleAssetFulfillmentServiceTests {
     }
 
     @Override
-    public boolean processInstructions(final String logContext, final List<Instruction> instructions) {
+    public boolean processInstructions(final String logContext,
+                                       final List<Instruction> instructions) throws InterruptedException {
       processedContexts.add(logContext);
       processedBatches.add(List.copyOf(instructions));
-      return processResults.removeFirst();
+      return instructionProcessor == null
+          ? processResults.removeFirst()
+          : instructionProcessor.processInstructions(logContext, instructions);
     }
 
     @Override
@@ -474,6 +482,31 @@ final class SingleAssetFulfillmentServiceTests {
         accountClient.fulfill(BASE_ASSET_MINT, harness.baseAssetMintContext.tokenProgram()),
         batch.getLast()
     );
+    assertEquals(List.of(), harness.ctx.backoffs);
+  }
+
+  /// A dry run leaves the redemption pending, so every pass finds it again: each simulates it once and
+  /// then waits as after a real fulfillment.
+  @Test
+  void aDryRunWaitsBetweenItsSimulations() {
+    final var harness = harness(NoticePeriodType.Hard, TimeUnit.Second, 100L, false, 5, 30);
+    harness.serveAccounts(500L, 4_000_000L, 2_000_000_000L, queueData(pending(1, 40L, 9_000L)));
+    harness.ctx.clock = clock(500L, 10_000L);
+    harness.ctx.feePayerLow.addAll(List.of(false, false));
+    final var transactions = UnsentTransactions.simulating(FEE_PAYER);
+    harness.ctx.instructionProcessor = InstructionProcessor.createProcessor(
+        transactions.processor, new DryRunInstructionService(transactions.processor), GLAM,
+        BigDecimal.valueOf(42_000), harness.ctx.notifyClient, 1.2, 3
+    );
+
+    try (final var logs = LogCapture.attach(LOGGER_NAME)) {
+      final long start = System.nanoTime();
+      harness.service.run();
+      final long elapsedMillis = (System.nanoTime() - start) / 1_000_000L;
+      assertTrue(elapsedMillis >= 50, () -> "ran only " + elapsedMillis + "ms");
+      logs.assertLogged(Level.SEVERE, "The fulfillment loop has ended: " + ScriptedContext.StopRun.class.getName());
+    }
+    assertEquals(List.of("simulateAndEstimate", "simulateAndEstimate"), transactions.calls);
     assertEquals(List.of(), harness.ctx.backoffs);
   }
 
