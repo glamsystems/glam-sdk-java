@@ -152,14 +152,6 @@ public final class GlamAccountsBuilder {
     return cctpIntegrationProgram(createKey(cctpIntegrationProgram));
   }
 
-  public GlamAccountsBuilder driftIntegrationProgram(final PublicKey driftIntegrationProgram) {
-    return this;
-  }
-
-  public GlamAccountsBuilder driftIntegrationProgram(final String driftIntegrationProgram) {
-    return driftIntegrationProgram(createKey(driftIntegrationProgram));
-  }
-
   public GlamAccountsBuilder exponentIntegrationProgram(final PublicKey exponentIntegrationProgram) {
     this.exponentIntegrationProgram = exponentIntegrationProgram;
     return this;

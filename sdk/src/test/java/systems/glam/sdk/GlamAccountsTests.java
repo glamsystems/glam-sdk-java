@@ -234,21 +234,6 @@ final class GlamAccountsTests {
   }
 
   @Test
-  void driftIntegrationProgramIsIgnored() {
-    final var withDrift = GlamAccountsBuilder.builder()
-        .protocolProgram(PROTOCOL_PROGRAM)
-        .configProgram(CONFIG_PROGRAM)
-        .mintProgram(MINT_PROGRAM)
-        .policyProgram(POLICY_PROGRAM)
-        .cctpIntegrationProgram(CCTP_PROGRAM)
-        .kaminoIntegrationProgram(KAMINO_PROGRAM)
-        .splIntegrationProgram(SPL_PROGRAM)
-        .driftIntegrationProgram(fromBase58Encoded("dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH"))
-        .create();
-    assertSameAccounts(buildMainNet(), withDrift);
-  }
-
-  @Test
   void stagingBuilderInTest() {
     // exercises every integration setter from a @Test: coverage attributed to
     // the MAIN_NET_STAGING static initializer is unstable under mutation

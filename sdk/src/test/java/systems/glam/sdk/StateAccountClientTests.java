@@ -266,7 +266,7 @@ final class StateAccountClientTests {
     // and no entry for the protocol within a granted integration
     assertFalse(client.delegateHasPermissions(
         DELEGATE,
-        Map.of(fromBase58Encoded("dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH"), Protocol.MINT.permissions(1L))
+        Map.of(PublicKey.NONE, Protocol.MINT.permissions(1L))
     ));
     assertFalse(client.delegateHasPermissions(
         DELEGATE, Map.of(KAMINO_PROGRAM, Protocol.KAMINO_VAULTS.permissions(32L))
