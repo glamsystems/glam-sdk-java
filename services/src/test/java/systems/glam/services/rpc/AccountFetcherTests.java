@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -136,6 +137,9 @@ final class AccountFetcherTests {
             if (method.getName().equals("getAccounts")) {
               @SuppressWarnings("unchecked") final var keys = (List<PublicKey>) args[0];
               calls.add(List.copyOf(keys));
+              if (keys.isEmpty()) { // as sava-rpc's client does
+                throw new IllegalArgumentException("keys must not be empty");
+              }
               if (respondDelayMillis > 0) {
                 Thread.sleep(respondDelayMillis);
               }
@@ -476,8 +480,15 @@ final class AccountFetcherTests {
   private AccountFetcherImpl createReactiveFetcher(final RecordingRpc rpc,
                                                    final long idleTickNanos,
                                                    final LoopHeartbeat heartbeat) {
+    return createReactiveFetcher(rpc, Set.of(), idleTickNanos, heartbeat);
+  }
+
+  private AccountFetcherImpl createReactiveFetcher(final RecordingRpc rpc,
+                                                   final Set<PublicKey> alwaysFetch,
+                                                   final long idleTickNanos,
+                                                   final LoopHeartbeat heartbeat) {
     return new AccountFetcherImpl(
-        Duration.ZERO, true, createCaller(rpc), Set.of(),
+        Duration.ZERO, true, createCaller(rpc), alwaysFetch,
         idleTickNanos,
         heartbeat
     );
@@ -749,6 +760,8 @@ final class AccountFetcherTests {
     for (int i = 2; i <= SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS + 1; ++i) {
       mutableKeys.add(key(i));
     }
+    // the drop alone asks for nothing, and only a request ends the loop
+    fetcher.queue(List.of(first), new RecordingConsumer());
     fetcher.run();
     assertTrue(consumer.exceeded, "the dropped batch must be reported to its consumer");
     assertEquals(0, consumer.received.size());
@@ -971,8 +984,10 @@ final class AccountFetcherTests {
     rpc.interruptOnCall = Integer.MAX_VALUE;
     final var present = key(1);
     rpc.universe.put(present, account(present, 1L, new byte[]{1}));
+    final var always = key(90);
+    rpc.universe.put(always, account(always, 1L, new byte[]{2}));
     // the tick after the first cycle ends the loop
-    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of(), new RecordingHeartbeat(1));
+    final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of(always), new RecordingHeartbeat(1));
 
     final var dispatched = new CountDownLatch(1);
     final var lockHeld = new CountDownLatch(1);
@@ -991,6 +1006,7 @@ final class AccountFetcherTests {
       }
     };
     final var late = new RecordingConsumer();
+    final var lateAlways = new RecordingConsumer();
     fetcher.queue(List.of(present), first);
 
     final var run = new FutureTask<Void>(fetcher::run, null);
@@ -1003,7 +1019,8 @@ final class AccountFetcherTests {
         lockHeld.countDown();
         awaitWithin("the drain to close the cycle", () -> fetcher.lock.hasQueuedThread(worker));
         fetcher.queue(List.of(present), late);
-        assertEquals(1, fetcher.currentBatchSize(), "the request did not join the batch in flight");
+        fetcher.queue(List.of(always), lateAlways);
+        assertEquals(2, fetcher.currentBatchSize(), "the requests did not join the batch in flight");
       } finally {
         fetcher.lock.unlock();
       }
@@ -1016,8 +1033,289 @@ final class AccountFetcherTests {
     assertEquals(1, first.received.size());
     assertEquals(1, late.received.size(), "the late request was left behind");
     assertSame(first.received.getFirst(), late.received.getFirst());
+    assertEquals(1, lateAlways.received.size(), "the late request for the always-fetched account was left behind");
+    assertSame(first.received.getFirst(), lateAlways.received.getFirst());
     assertEquals(0, fetcher.currentBatchSize());
     assertEquals(1, rpc.calls.size());
+    assertFalse(fetcher.lock.isLocked());
+  }
+
+  /// Every way to ask the fetcher for accounts.
+  private enum Request {
+    QUEUE,
+    PRIORITY_QUEUE,
+    QUEUE_BATCHABLE,
+    PRIORITY_QUEUE_BATCHABLE,
+    QUEUE_UNIQUE,
+    PRIORITY_QUEUE_UNIQUE,
+    QUEUE_FUTURE,
+    PRIORITY_QUEUE_FUTURE;
+
+    /// Makes the request and answers a view of the account maps it has received so far.
+    Supplier<List<Map<PublicKey, AccountInfo<byte[]>>>> submit(final AccountFetcher fetcher, final PublicKey key) {
+      final var keys = List.of(key);
+      final var consumer = new RecordingConsumer();
+      switch (this) {
+        case QUEUE -> fetcher.queue(keys, consumer);
+        case PRIORITY_QUEUE -> fetcher.priorityQueue(keys, consumer);
+        case QUEUE_BATCHABLE -> fetcher.queueBatchable(keys, consumer);
+        case PRIORITY_QUEUE_BATCHABLE -> fetcher.priorityQueueBatchable(keys, consumer);
+        case QUEUE_UNIQUE -> fetcher.queueUnique(keys, consumer);
+        case PRIORITY_QUEUE_UNIQUE -> fetcher.priorityQueueUnique(keys, consumer);
+        case QUEUE_FUTURE -> {
+          return received(fetcher.queue(keys));
+        }
+        case PRIORITY_QUEUE_FUTURE -> {
+          return received(fetcher.priorityQueue(keys));
+        }
+      }
+      return () -> consumer.received;
+    }
+
+    private static Supplier<List<Map<PublicKey, AccountInfo<byte[]>>>> received(final CompletableFuture<AccountResult> future) {
+      return () -> future.isDone() ? List.of(future.join().accountMap()) : List.of();
+    }
+  }
+
+  /// A polling or a reactive fetcher whose loop runs on the test thread: both tick once a
+  /// millisecond while idle, so either one left without work fails on its tick budget.
+  private AccountFetcherImpl createFetcher(final boolean reactive,
+                                           final RecordingRpc rpc,
+                                           final Set<PublicKey> alwaysFetch,
+                                           final LoopHeartbeat heartbeat) {
+    return reactive
+        ? createReactiveFetcher(rpc, alwaysFetch, MILLISECONDS.toNanos(1), withinTickBudget(heartbeat))
+        : (AccountFetcherImpl) createFetcher(rpc, alwaysFetch, withinTickBudget(heartbeat));
+  }
+
+  @Test
+  void aRequestForAnAlwaysFetchedAccountStartsACycle() {
+    final var always = key(90);
+    for (final boolean reactive : new boolean[]{false, true}) {
+      for (final var request : Request.values()) {
+        final var fixture = request + (reactive ? " reactive" : " polling");
+        final var rpc = new RecordingRpc();
+        rpc.universe.put(always, account(always, 1L, new byte[]{9}));
+        final var fetcher = createFetcher(reactive, rpc, Set.of(always), LoopHeartbeat.NONE);
+
+        final var received = request.submit(fetcher, always);
+        fetcher.run();
+
+        assertEquals(List.of(List.of(always)), rpc.calls, fixture);
+        assertEquals(1, received.get().size(), fixture);
+        assertArrayEquals(new byte[]{9}, received.get().getFirst().get(always).data(), fixture);
+        assertEquals(0, fetcher.currentBatchSize(), fixture);
+        assertFalse(fetcher.lock.isLocked(), fixture);
+      }
+    }
+  }
+
+  /// The request is made from the tick that follows the first cycle.
+  @Test
+  void aRequestForAnAlwaysFetchedAccountBetweenCyclesStartsTheNextOne() throws InterruptedException {
+    final var always = key(90);
+    final var first = key(1);
+    for (final boolean reactive : new boolean[]{false, true}) {
+      for (final var request : Request.values()) {
+        final var fixture = request + (reactive ? " reactive" : " polling");
+        final var rpc = new RecordingRpc();
+        rpc.interruptOnCall = 2;
+        rpc.universe.put(always, account(always, 1L, new byte[]{9}));
+        rpc.universe.put(first, account(first, 1L, new byte[]{1}));
+        final var fetcherRef = new AtomicReference<AccountFetcher>();
+        final var received = new AtomicReference<Supplier<List<Map<PublicKey, AccountInfo<byte[]>>>>>();
+        final var fetcher = createFetcher(reactive, rpc, Set.of(always), () -> {
+              if (received.get() == null) {
+                received.set(request.submit(fetcherRef.get(), always));
+              }
+            }
+        );
+        fetcherRef.set(fetcher);
+        final var firstConsumer = new RecordingConsumer();
+        fetcher.queue(List.of(first), firstConsumer);
+
+        runWithinTheFixtureDeadline(fetcher);
+
+        assertEquals(2, rpc.calls.size(), fixture);
+        assertEquals(Set.of(always, first), Set.copyOf(rpc.calls.getFirst()), fixture);
+        assertEquals(List.of(always), rpc.calls.get(1), fixture);
+        assertEquals(1, firstConsumer.received.size(), fixture);
+        assertEquals(1, received.get().get().size(), fixture);
+        assertNotSame(firstConsumer.received.getFirst(), received.get().get().getFirst(), fixture);
+        assertEquals(0, fetcher.currentBatchSize(), fixture);
+        assertFalse(fetcher.lock.isLocked(), fixture);
+      }
+    }
+  }
+
+  @Test
+  void aRequestForAnAlwaysFetchedAccountJoinsTheCycleInFlight() {
+    final var always = key(90);
+    final var first = key(1);
+    for (final var request : Request.values()) {
+      final var rpc = new RecordingRpc();
+      rpc.universe.put(always, account(always, 1L, new byte[]{9}));
+      rpc.universe.put(first, account(first, 1L, new byte[]{1}));
+      final var fetcher = (AccountFetcherImpl) createFetcher(rpc, Set.of(always));
+      final var joined = new AtomicReference<Supplier<List<Map<PublicKey, AccountInfo<byte[]>>>>>();
+      final var firstConsumer = new RecordingConsumer() {
+        @Override
+        public void accept(final List<AccountInfo<byte[]>> accounts,
+                           final Map<PublicKey, AccountInfo<byte[]>> accountMap) {
+          super.accept(accounts, accountMap);
+          joined.set(request.submit(fetcher, always));
+        }
+      };
+      fetcher.queue(List.of(first), firstConsumer);
+
+      fetcher.run();
+
+      assertEquals(1, rpc.calls.size(), request.name());
+      assertEquals(1, firstConsumer.received.size(), request.name());
+      assertEquals(1, joined.get().get().size(), request.name());
+      assertSame(firstConsumer.received.getFirst(), joined.get().get().getFirst(), request.name());
+      assertEquals(0, fetcher.currentBatchSize(), request.name());
+      assertFalse(fetcher.lock.isLocked(), request.name());
+    }
+  }
+
+  @Test
+  void aFailedCycleServesItsAlwaysFetchedRequestsOnTheNextOne() throws InterruptedException {
+    final var always = key(90);
+    final var fresh = key(1);
+    for (final boolean reactive : new boolean[]{false, true}) {
+      final var fixture = reactive ? "reactive" : "polling";
+      final var rpc = new RecordingRpc();
+      rpc.returnNullForFirstCalls = 1;
+      rpc.interruptOnCall = 2;
+      rpc.universe.put(always, account(always, 1L, new byte[]{9}));
+      final var fetcher = createFetcher(reactive, rpc, Set.of(always), LoopHeartbeat.NONE);
+      final var consumer = new RecordingConsumer();
+      final var uniqueConsumer = new RecordingConsumer();
+      // the failed cycle fails this one over instead of queueing it again, so only the
+      // requests for the always-fetched account are left to start the next cycle
+      final var failed = fetcher.queue(List.of(fresh));
+      fetcher.queue(List.of(always), consumer);
+      fetcher.queueUnique(List.of(always), uniqueConsumer);
+
+      runWithinTheFixtureDeadline(fetcher);
+
+      assertTrue(failed.isCompletedExceptionally(), fixture);
+      assertEquals(2, rpc.calls.size(), fixture);
+      assertEquals(Set.of(always, fresh), Set.copyOf(rpc.calls.getFirst()), fixture);
+      assertEquals(List.of(always), rpc.calls.get(1), fixture);
+      assertEquals(1, consumer.received.size(), fixture);
+      assertEquals(1, uniqueConsumer.received.size(), fixture);
+      assertSame(consumer.received.getFirst(), uniqueConsumer.received.getFirst(), fixture);
+      assertEquals(0, fetcher.currentBatchSize(), fixture);
+      assertFalse(fetcher.lock.isLocked(), fixture);
+    }
+  }
+
+  @Test
+  void directAFailedBatchWhoseLiveKeysWereClearedIsQueuedAgain() {
+    final var rpc = new RecordingRpc();
+    final var always = key(90);
+    final var requested = key(1);
+    final var fetcher = createDirectFetcher(rpc, Set.of(always));
+    final var liveKeys = new HashSet<>(Set.of(requested));
+    fetcher.queueUnique(liveKeys, new RecordingConsumer());
+    assertEquals(Set.of(always, requested), Set.copyOf(fetcher.createBatch()));
+    liveKeys.clear();
+
+    fetcher.failCurrentBatches(new IllegalStateException("failed cycle"));
+
+    assertEquals(0, fetcher.currentBatchSize(), "no cycle is in flight for the batch to join");
+    assertEquals(List.of(always), fetcher.createBatch());
+    assertEquals(1, fetcher.currentBatchSize());
+    assertFalse(fetcher.lock.isLocked());
+  }
+
+  /// Requesting no accounts is an error to the RPC client. A failed cycle queues its callback
+  /// batches again, so a batch that causes the failure would fail every later cycle as well.
+  @Test
+  void workWhoseLiveKeysWereClearedIsServedWithoutARequest() throws InterruptedException {
+    final var fresh = key(1);
+    for (final boolean reactive : new boolean[]{false, true}) {
+      final var fixture = reactive ? "reactive" : "polling";
+      final var rpc = new RecordingRpc();
+      rpc.universe.put(fresh, account(fresh, 1L, new byte[]{1}));
+      final var consumer = new RecordingConsumer();
+      final var uniqueConsumer = new RecordingConsumer();
+      final var fetcherRef = new AtomicReference<AccountFetcherImpl>();
+      // the claim must be free again: this request starts the one cycle that has a request to make
+      final var fetcher = createFetcher(reactive, rpc, Set.of(), () -> {
+            if (uniqueConsumer.received.size() == 1) {
+              fetcherRef.get().queueUnique(List.of(fresh), uniqueConsumer);
+            }
+          }
+      );
+      fetcherRef.set(fetcher);
+      final var liveKeys = new HashSet<>(Set.of(key(2)));
+      fetcher.queue(liveKeys, consumer);
+      fetcher.queueUnique(liveKeys, uniqueConsumer);
+      final var future = fetcher.queue(liveKeys);
+      liveKeys.clear();
+
+      runWithinTheFixtureDeadline(fetcher);
+
+      assertEquals(List.of(List.of(fresh)), rpc.calls, fixture);
+      assertEquals(List.of(Map.of()), consumer.received, fixture);
+      assertEquals(Map.of(), future.join().accountMap(), fixture);
+      assertEquals(2, uniqueConsumer.received.size(), fixture);
+      assertEquals(Map.of(), uniqueConsumer.received.getFirst(), fixture);
+      assertEquals(Set.of(fresh), uniqueConsumer.received.getLast().keySet(), fixture);
+      assertEquals(0, fetcher.currentBatchSize(), fixture);
+      assertFalse(fetcher.lock.isLocked(), fixture);
+    }
+  }
+
+  /// Past the queue a null key fails the assembly of every cycle, for every consumer.
+  @Test
+  void aNullKeyIsRefusedByTheCallThatQueuesIt() {
+    final var always = key(90);
+    final var requested = key(1);
+    final var fetcher = createDirectFetcher(new RecordingRpc(), Set.of(always));
+    final var consumer = new RecordingConsumer();
+    for (final var keys : List.<Collection<PublicKey>>of(
+        Arrays.asList((PublicKey) null),
+        Arrays.asList(null, requested),
+        Arrays.asList(requested, null),
+        Arrays.asList(always, null),
+        new HashSet<>(Arrays.asList(requested, null))
+    )) {
+      assertThrows(NullPointerException.class, () -> fetcher.queue(keys, consumer));
+      assertThrows(NullPointerException.class, () -> fetcher.queueUnique(keys, consumer));
+      assertThrows(NullPointerException.class, () -> fetcher.queue(keys));
+    }
+
+    // no claim was taken, and nothing refused is in the way
+    fetcher.queueUnique(List.of(requested), consumer);
+    assertEquals(Set.of(always, requested), Set.copyOf(fetcher.createBatch()));
+    assertEquals(1, fetcher.currentBatchSize());
+  }
+
+  @Test
+  void aParkedReactiveFetcherWakesForAnAlwaysFetchedAccount() throws InterruptedException {
+    final var rpc = new RecordingRpc();
+    final var always = key(90);
+    rpc.universe.put(always, account(always, 42L, new byte[]{9}));
+    final var fetcher = createReactiveFetcher(rpc, Set.of(always), NEVER_LAPSES_NANOS, LoopHeartbeat.NONE);
+    final var consumer = new RecordingConsumer();
+
+    final var run = new FutureTask<Void>(fetcher::run, null);
+    final var worker = new Thread(run, "account-fetcher");
+    worker.start();
+    try {
+      awaitWithin("the reactive fetcher parked", () -> worker.getState() == Thread.State.TIMED_WAITING);
+      queueBeside(fetcher, () -> fetcher.queue(List.of(always), consumer));
+      assertExitsWithin(worker, "the request never woke the reactive fetcher");
+      assertRanCleanly(run);
+    } finally {
+      stop(fetcher, rpc, worker);
+    }
+    assertEquals(List.of(List.of(always)), rpc.calls);
+    assertEquals(1, consumer.received.size());
     assertFalse(fetcher.lock.isLocked());
   }
 
@@ -1416,8 +1714,6 @@ final class AccountFetcherTests {
     try (final var log = LogCapture.attach(AccountFetcher.class.getName())) {
       worker.start();
       try {
-        // a fresh key: a subset of the always-fetch set would ride the current
-        // batch instead of queueing, and would not wake the poller
         queueBeside(fetcher, () -> fetcher.queue(List.of(fresh), consumer));
 
         // an empty queue means waiting, not free-running cycles of the

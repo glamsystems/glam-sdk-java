@@ -47,6 +47,9 @@ final class AccountFetcherImpl implements AccountFetcher {
   private final Set<AccountConsumer> alwaysCall;
   private final LoopHeartbeat heartbeat;
 
+  /// Null while no cycle is in flight: a request put into `currentBatch` then would wait for an
+  /// unrelated one to start the next cycle. An empty set would still admit a request whose
+  /// caller has cleared its collection.
   private volatile Set<PublicKey> currentBatchKeys;
   private volatile StampedSlot recentSlot;
 
@@ -91,7 +94,6 @@ final class AccountFetcherImpl implements AccountFetcher {
     this.pendingUniqueConsumers = ConcurrentHashMap.newKeySet(128);
     this.queue = new ConcurrentLinkedDeque<>();
     this.currentBatch = new ConcurrentLinkedDeque<>();
-    this.currentBatchKeys = this.alwaysFetch;
     this.alwaysCall = ConcurrentHashMap.newKeySet(32);
     this.heartbeat = heartbeat;
   }
@@ -118,7 +120,7 @@ final class AccountFetcherImpl implements AccountFetcher {
   }
 
   private void lockedQueue(final boolean priority, final AccountBatch accountBatch) {
-    if (currentBatchKeys.containsAll(accountBatch.keys())) {
+    if (currentBatchKeys != null && currentBatchKeys.containsAll(accountBatch.keys())) {
       currentBatch.addLast(accountBatch);
     } else {
       if (priority) {
@@ -163,6 +165,7 @@ final class AccountFetcherImpl implements AccountFetcher {
     } else if (numAccounts > SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS) {
       throw new IllegalStateException("Unable to fetch more than " + SolanaRpcClient.MAX_MULTIPLE_ACCOUNTS + " accounts in a single request.");
     } else {
+      accounts.forEach(Objects::requireNonNull);
       return true;
     }
   }
@@ -408,7 +411,8 @@ final class AccountFetcherImpl implements AccountFetcher {
           final var keys = createBatch();
 
           final long requestedAt = System.currentTimeMillis();
-          final var accounts = rpcCaller.courteousGet(
+          // no keys: every batch of this cycle was emptied by its owner after it was queued
+          final var accounts = keys.isEmpty() ? List.<AccountInfo<byte[]>>of() : rpcCaller.courteousGet(
               rpcClient -> rpcClient.getAccounts(keys),
               "rpcClient#getAccountsBatch"
           );
@@ -444,7 +448,7 @@ final class AccountFetcherImpl implements AccountFetcher {
               lock.lock();
               try {
                 if (currentBatch.isEmpty()) { // Reset Batch
-                  this.currentBatchKeys = this.alwaysFetch;
+                  this.currentBatchKeys = null;
                   break;
                 }
               } finally {
@@ -508,7 +512,7 @@ final class AccountFetcherImpl implements AccountFetcher {
     try {
       failedBatches = List.copyOf(currentBatch);
       currentBatch.clear();
-      this.currentBatchKeys = this.alwaysFetch;
+      this.currentBatchKeys = null;
       clearBatch();
     } finally {
       lock.unlock();
