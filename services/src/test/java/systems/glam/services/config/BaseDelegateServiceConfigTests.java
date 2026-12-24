@@ -62,12 +62,15 @@ final class BaseDelegateServiceConfigTests {
     return parseProperties("", properties);
   }
 
-  private static DelegateServiceConfig parseProperties(final String prefix, final Properties properties) {
+  /// Parses every one of `files`, in order, with one parser.
+  private static DelegateServiceConfig parseProperties(final String prefix, final Properties... files) {
     try (final var httpClient = HttpClient.newHttpClient()) {
       final var parser = new BaseDelegateServiceConfig.ConfigParser(
           Executors.newVirtualThreadPerTaskExecutor(), httpClient
       );
-      parser.parseProperties(prefix, properties);
+      for (final var properties : files) {
+        parser.parseProperties(prefix, properties);
+      }
       return parser.createBaseConfig();
     }
   }
@@ -455,6 +458,32 @@ final class BaseDelegateServiceConfigTests {
     assertSame(config.rpcCaller().rpcClients(), config.sendClients());
     // absent hooks produce a no-op notify client rather than null
     assertNotNull(config.notifyClient());
+  }
+
+  /// One parser may be fed several files. A section or a top-level setting that a later one does
+  /// not name stays.
+  @Test
+  void aLaterFileKeepsWhatItLeavesOut() {
+    final var first = minimalRpcProperties("");
+    first.setProperty("notificationHooks.0.endpoint", "http://localhost:9/hook");
+    first.setProperty("notificationHooks.0.bodyFormat", "{\"text\":\"%s\"}");
+    first.setProperty("accountFetcher.fetchDelay", "PT9S");
+    first.setProperty("defensivePolling.globalConfig", "PT7M");
+    first.setProperty("minCheckStateDelay", "PT31S");
+    first.setProperty("maxCheckStateDelay", "PT11M");
+    first.setProperty("maxTransactionRetries", "5");
+    // not empty: a file without any key matches no section prefix whatever the parser asks of it
+    final var second = new Properties();
+    second.setProperty("maxTransactionRetries", "7");
+
+    final var config = parseProperties("", first, second);
+
+    assertEquals(7, config.maxTransactionRetries());
+    assertEquals(1, config.notifyClient().postMsg("glam-test").size());
+    assertEquals(Duration.ofSeconds(9), config.accountFetcherConfig().fetchDelay());
+    assertEquals(Duration.ofMinutes(7), config.defensivePollingConfig().globalConfig());
+    assertEquals(Duration.ofSeconds(31), config.minCheckStateDelay());
+    assertEquals(Duration.ofMinutes(11), config.maxCheckStateDelay());
   }
 
   @Test
