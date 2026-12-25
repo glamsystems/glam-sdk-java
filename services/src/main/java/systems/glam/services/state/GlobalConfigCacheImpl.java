@@ -105,7 +105,8 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
     readLock.lock();
     try {
       final var globalConfig = globalConfigUpdate;
-      return globalConfig.get(index);
+      // null: invalidated, a miss as for the other lookups
+      return globalConfig == null ? null : globalConfig.get(index);
     } finally {
       readLock.unlock();
     }

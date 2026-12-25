@@ -3398,6 +3398,7 @@ final class GlobalConfigCacheTests {
     assertFalse(cache.hasAssetMetaForMint(mint));
     assertNull(cache.topPriorityForMint(mint));
     assertFalse(cache.hasAssetMetaForOracle(meta.oracle()));
+    assertNull(cache.getByIndex(0));
     // every miss path released its read lock
     assertEquals(0, cache.lock.getReadLockCount());
     assertFalse(cache.lock.isWriteLocked());
