@@ -12,11 +12,7 @@ import systems.glam.sdk.idl.programs.glam.protocol.gen.types.*;
 import systems.glam.sdk.idl.programs.glam.spl.gen.ExtSplConstants;
 
 import java.math.BigInteger;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Random;
+import java.util.*;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.jupiter.api.Assertions.*;
