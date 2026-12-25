@@ -44,7 +44,7 @@ import static software.sava.rpc.json.http.request.Commitment.FINALIZED;
 
 /// Drives InstructionProcessorImpl against a scripted InstructionService: each
 /// call's batch size is recorded and the next scripted result returned, so the
-/// halving ladder, the account-limit batching, and the error ladder are exact.
+/// account-limit batching and the error ladder are exact.
 final class InstructionProcessorTests {
 
   private static PublicKey key(final int id) {
@@ -201,33 +201,37 @@ final class InstructionProcessorTests {
     assertTrue(notify.messages.isEmpty(), () -> notify.messages.toString());
   }
 
+  /// A batch that the account limit cut short and the size limit then refuses ends the call: nothing
+  /// that follows it goes out without it, whatever was sent before, and the rest stays in the list.
   @Test
-  void aSizeLimitedBatchIsDroppedAndTheRemainderHalves() throws InterruptedException {
-    final var service = new ScriptedService();
-    final var notify = new RecordingNotify();
-    // failed batches are DROPPED, never retried here: the InstructionService
-    // owns retries below the send, and a failed result means the caller
-    // re-fetches and rebuilds. The halved batch size governs the remainder.
-    // Three 30-account instructions split at the 64-account limit into a
-    // 2-instruction prefix; that prefix fails on size and is dropped, and the
-    // remaining instruction goes alone under the halved size.
-    service.script.add(batch -> result(batch, TransactionResult.SIZE_LIMIT_EXCEEDED));
-    service.script.add(batch -> result(batch, null));
-    final var instructions = new ArrayList<>(List.of(
-        instruction(1, 30), instruction(2, 30), instruction(3, 30)));
+  void aSizeRefusalOfABatchCutShortEndsTheCall() throws InterruptedException {
+    for (final int sentBefore : new int[]{0, 1}) {
+      final var service = new ScriptedService();
+      final var notify = new RecordingNotify();
+      for (int i = 0; i < sentBefore; ++i) {
+        service.script.add(batch -> result(batch, null));
+      }
+      service.script.add(batch -> result(batch, TransactionResult.SIZE_LIMIT_EXCEEDED));
+      // three accounts lists of 30 cannot share the 64 account slots: two to a batch
+      final var instructions = new ArrayList<Instruction>();
+      for (int i = 1; i <= (sentBefore << 1) + 3; ++i) {
+        instructions.add(instruction(i, 30));
+      }
+      final var last = instructions.getLast();
 
-    try (final var log = systems.glam.services.tests.LogCapture.attach(InstructionProcessorImpl.class.getName())) {
-      assertTrue(processor(service, notify).processInstructions("test", instructions));
-      // each size-limit drop is warned, never silent
-      log.assertLogged("test Failed");
+      try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {
+        assertFalse(processor(service, notify).processInstructions("test", instructions));
+        log.assertLogged(Level.WARNING, "test Failed");
+      }
+      assertEquals(Collections.nCopies(sentBefore + 1, 2), service.batchSizes, "nothing is sent after the refusal");
+      assertEquals(List.of(last), instructions, "the refused batch is dropped and the rest is the caller's to rebuild");
+      assertEquals(1, notify.messages.size(), () -> notify.messages.toString());
+      assertTrue(notify.messages.getFirst().contains("SIZE_LIMIT_EXCEEDED"), notify.messages.getFirst());
     }
-    assertEquals(List.of(2, 1), service.batchSizes);
-    assertTrue(instructions.isEmpty());
-    assertTrue(notify.messages.isEmpty(), () -> notify.messages.toString());
   }
 
-  /// A size refusal of the whole remaining list leaves nothing to halve: the call ends with
-  /// false and a page, and no empty transaction is sent in the dropped batch's place.
+  /// A size refusal of the whole list ends the call with false and a page, and no empty
+  /// transaction is sent in the dropped batch's place.
   @Test
   void aSizeRefusalOfTheWholeListEndsTheCall() throws InterruptedException {
     final var service = new ScriptedService();
@@ -244,65 +248,6 @@ final class InstructionProcessorTests {
     assertTrue(instructions.isEmpty(), "the refused batch is dropped");
     assertEquals(1, notify.messages.size(), () -> notify.messages.toString());
     assertTrue(notify.messages.getFirst().contains("test Failed"), notify.messages.getFirst());
-  }
-
-  /// Once the batch size is down to one, a size refusal cannot halve further: the call ends
-  /// with false and a page, and whatever the caller had left stays in its list for the rebuild.
-  @Test
-  void aSizeRefusalThatCannotHalveLeavesTheRemainderToTheCaller() throws InterruptedException {
-    final var service = new ScriptedService();
-    final var notify = new RecordingNotify();
-    // 60-account instructions ride alone whatever the batch size, so the ladder is 4 -> 2 -> 1
-    // while instructions remain: the third refusal is at batch size 1 with one still queued
-    service.script.add(batch -> result(batch, TransactionResult.SIZE_LIMIT_EXCEEDED));
-    service.script.add(batch -> result(batch, TransactionResult.SIZE_LIMIT_EXCEEDED));
-    service.script.add(batch -> result(batch, TransactionResult.SIZE_LIMIT_EXCEEDED));
-    service.script.add(batch -> result(batch, null));
-    final var instructions = new ArrayList<>(List.of(
-        instruction(1, 60), instruction(2, 60), instruction(3, 60), instruction(4, 60)));
-
-    assertFalse(processor(service, notify).processInstructions("test", instructions));
-    assertEquals(List.of(1, 1, 1), service.batchSizes, "nothing may be sent after the unhalvable refusal");
-    assertEquals(1, instructions.size(), "the remaining instruction is the caller's to rebuild");
-    assertEquals(1, notify.messages.size(), () -> notify.messages.toString());
-  }
-
-  /// An even batch size halves exactly: 4 -> 2, so the remainder goes out as a pair then a single.
-  @Test
-  void anEvenBatchSizeHalves() throws InterruptedException {
-    final var service = new ScriptedService();
-    final var notify = new RecordingNotify();
-    service.script.add(batch -> result(batch, TransactionResult.SIZE_LIMIT_EXCEEDED));
-    service.script.add(batch -> result(batch, null));
-    service.script.add(batch -> result(batch, null));
-    // fee payer + program + 61 accounts = 63: the next instruction's program fits but its
-    // account does not, so the first splits off alone and is refused, halving 4 to 2 for the rest
-    final var instructions = new ArrayList<>(List.of(
-        instruction(1, 61), instruction(2, 1), instruction(3, 1), instruction(4, 1)));
-
-    assertTrue(processor(service, notify).processInstructions("test", instructions));
-    assertEquals(List.of(1, 2, 1), service.batchSizes);
-    assertTrue(instructions.isEmpty());
-  }
-
-  @Test
-  void anOddBatchSizeHalvesRoundingUp() throws InterruptedException {
-    final var service = new ScriptedService();
-    final var notify = new RecordingNotify();
-    // nine instructions: two 40-account ones split into single-instruction
-    // batches, so the first batch is [1]; it fails on size and is dropped, and
-    // 9 halves to 5 (odd rounds up), bounding the remaining eight as 5 then 3
-    service.script.add(batch -> result(batch, TransactionResult.SIZE_LIMIT_EXCEEDED));
-    service.script.add(batch -> result(batch, null));
-    service.script.add(batch -> result(batch, null));
-    final var instructions = new ArrayList<>(List.of(instruction(1, 40), instruction(2, 40)));
-    for (int i = 3; i <= 9; ++i) {
-      instructions.add(instruction(i, 1));
-    }
-
-    assertTrue(processor(service, notify).processInstructions("test", instructions));
-    assertEquals(List.of(1, 5, 3), service.batchSizes);
-    assertTrue(instructions.isEmpty());
   }
 
   /// A v1 transaction's 64 accounts are the fee payer, each program invoked and each
@@ -450,13 +395,12 @@ final class InstructionProcessorTests {
   }
 
   @Test
-  void aSingleInstructionOverTheSizeLimitCannotHalve() throws InterruptedException {
+  void aSingleInstructionOverTheSizeLimitEndsTheCall() throws InterruptedException {
     final var service = new ScriptedService();
     final var notify = new RecordingNotify();
     service.script.add(batch -> result(batch, TransactionResult.SIZE_LIMIT_EXCEEDED));
     final var instructions = new ArrayList<>(List.of(instruction(1, 2)));
 
-    // one instruction cannot be split further: report and stop
     assertFalse(processor(service, notify).processInstructions("test", instructions));
     assertEquals(List.of(1), service.batchSizes);
     assertEquals(1, notify.messages.size());
@@ -1504,7 +1448,6 @@ final class InstructionProcessorTests {
       final var processor = new InstructionProcessorImpl(
           feePayer(), service.service(), GlamAccounts.MAIN_NET.mintProgram(), new BigDecimal("0.001"), notify, 1.2, 3
       );
-      // the whole list in one batch: a size refusal of it leaves nothing to halve for
       final var instructions = new ArrayList<>(List.of(instruction(1, 2), instruction(2, 2)));
 
       try (final var log = LogCapture.attach(InstructionProcessorImpl.class.getName())) {

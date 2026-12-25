@@ -22,7 +22,6 @@ import java.util.stream.Collectors;
 
 import static java.lang.System.Logger.Level.*;
 import static software.sava.rpc.json.http.request.Commitment.FINALIZED;
-import static software.sava.services.solana.transactions.TransactionResult.SIZE_LIMIT_EXCEEDED;
 
 public record InstructionProcessorImpl(TransactionProcessor transactionProcessor,
                                        InstructionService instructionService,
@@ -165,8 +164,8 @@ public record InstructionProcessorImpl(TransactionProcessor transactionProcessor
     final var feePayer = transactionProcessor.feePayer();
     final var distinctAccounts = HashSet.<PublicKey>newHashSet(Transaction.MAX_ACCOUNTS);
 
-    for (int batchSize = instructions.size(); ; ) {
-      var ixBatch = instructions.subList(0, Math.min(batchSize, instructions.size()));
+    for (; ; ) {
+      var ixBatch = instructions;
 
       // what the v1 transaction carries against its account limit: the fee payer, every program
       // invoked and every instruction account, each once. Compute budget rides as ConfigValues,
@@ -262,7 +261,7 @@ public record InstructionProcessorImpl(TransactionProcessor transactionProcessor
             ixBatch, failed
         );
         // dropped like every failed batch, under the invariant the clear below the try states:
-        // the caller re-fetches state and rebuilds, and the size-limit halving never sees it
+        // the caller re-fetches state and rebuilds
         ixBatch.clear();
         return false;
       } catch (final RuntimeException ex) {
@@ -276,8 +275,7 @@ public record InstructionProcessorImpl(TransactionProcessor transactionProcessor
       // Deliberately cleared before the error check: failed batches are
       // DROPPED, never retried here — retries below the send belong to the
       // InstructionService (maxRetries), and a failed result means the caller
-      // re-fetches state and rebuilds. The size-limit halving below therefore
-      // applies to the REMAINING instructions, not the dropped batch.
+      // re-fetches state and rebuilds.
       ixBatch.clear();
 
       final var error = txResult.error();
@@ -289,18 +287,7 @@ public record InstructionProcessorImpl(TransactionProcessor transactionProcessor
                 """,
             event, formattedTxResult
         );
-        if (error == SIZE_LIMIT_EXCEEDED) {
-          // batchSize bounds the batch, which the account limit may have cut shorter: a bound of
-          // one cannot halve, and a refused batch that was the whole remaining list leaves
-          // nothing to send at the halved size, where an empty transaction must never go out in
-          // its place; either refusal falls through to the one exit below, logged and paged like
-          // a failed batch. Otherwise the rest carries on under the halved bound, with a warning.
-          if (batchSize > 1 && !instructions.isEmpty()) {
-            batchSize = (batchSize & 1) == 1 ? (batchSize >> 1) + 1 : batchSize >> 1;
-            logger.log(WARNING, msg);
-            continue;
-          }
-        } else if (error instanceof TransactionError.InstructionError instructionError) {
+        if (error instanceof TransactionError.InstructionError instructionError) {
           // PriceTooOld is the protocol program's error, reaching a mint instruction through its
           // pricing CPI; a simulation failure arrives here too, with the simulated transaction
           if (instructionError.ixError() instanceof IxError.Custom custom) {

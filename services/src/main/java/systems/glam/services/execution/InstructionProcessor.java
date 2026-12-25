@@ -52,13 +52,12 @@ public interface InstructionProcessor {
   boolean processInstructions(final String logContext,
                               final List<Instruction> instructions) throws InterruptedException;
 
-  /// Sends `instructions` in as many v1 transactions as they need, batched at the 64-account limit
-  /// and halved on a size refusal. Each batch whose send returned, settled or refused, is removed
+  /// Sends `instructions` in as many v1 transactions as the 64-account limit makes of them. Each
+  /// batch whose send returned, settled or refused, is removed
   /// from the list, and so is one dropped on a verdict that nothing of it landed or can land (a
   /// stopped monitor's excepted, below); any other batch whose send threw stays at the head of
-  /// it, ahead of the batches never sent. A size-refused batch is
-  /// dropped with a warning while the batch bound can still halve, and the rest carries on. Any
-  /// other failed batch returns false, and the caller should re-fetch state and rebuild; every
+  /// it, ahead of the batches never sent. A failed batch, one refused for its size included, returns
+  /// false with nothing sent after it, and the caller should re-fetch state and rebuild; every
   /// such failure but a stale price on [#mintProgram()] is also posted to the notify client. An
   /// instruction that cannot fit a transaction even alone, its program and accounts with the fee
   /// payer exceeding the account limit, ends the call with an `IllegalStateException` carrying its
