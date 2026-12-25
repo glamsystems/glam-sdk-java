@@ -54,6 +54,9 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
   /// moves it past the slot of [#globalConfigUpdate], so that a late delivery from in between
   /// cannot bring an older config back.
   private long latestSlot;
+  /// The last update refused for an unknown oracle source, guarded by the write lock and null again
+  /// once a valid config is seen. Every poll delivers it again, and must not report it again.
+  private byte[] refusedData;
 
   volatile GlobalConfigUpdate globalConfigUpdate;
   volatile Map<PublicKey, AssetMetaContext[]> assetMetaMap;
@@ -463,23 +466,36 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
     };
   }
 
+  /// The first entry with a source that this version does not know.
+  private static AssetMetaContext unknownOracleSource(final AssetMetaContext[] assetMetaContexts) {
+    for (final var assetMeta : assetMetaContexts) {
+      if (assetMeta.oracleSource() == null) {
+        return assetMeta;
+      }
+    }
+    return null;
+  }
+
+  private static void logUnknownOracleSource(final long slot, final AssetMetaContext assetMeta) {
+    logger.log(ERROR, String.format("""
+                {
+                 "event": "GlobalConfig Unknown Oracle Source",
+                 "slot": %s,
+                 "entry": %s
+                }
+                """,
+            Long.toUnsignedString(slot), assetMeta.toJson()
+        )
+    );
+  }
+
   static Map<PublicKey, AssetMetaContext[]> createMapChecked(final long slot,
                                                              final AssetMetaContext[] assetMetaContexts,
                                                              final MintCache mintCache) {
-    for (final var assetMeta : assetMetaContexts) {
-      if (assetMeta.oracleSource() == null) {
-        logger.log(ERROR, String.format("""
-                    {
-                     "event": "GlobalConfig Unknown Oracle Source",
-                     "slot": %s,
-                     "entry": %s
-                    }
-                    """,
-                Long.toUnsignedString(slot), assetMeta.toJson()
-            )
-        );
-        return null;
-      }
+    final var unknownSource = unknownOracleSource(assetMetaContexts);
+    if (unknownSource != null) {
+      logUnknownOracleSource(slot, unknownSource);
+      return null;
     }
     return createMapChecked(slot, assetMetaContexts, Map.of(), mintCache, Set.of());
   }
@@ -716,11 +732,30 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
       if (checkAccount(configProgram, accountInfo.owner(), slot, accountInfo.pubKey(), data)) {
         if (Arrays.equals(data, previousConfigUpdate.data())) {
           latestSlot = slot;
+          refusedData = null;
+          return;
+        } else if (Arrays.equals(data, refusedData)) {
           return;
         }
 
         final var globalConfig = GlobalConfig.read(accountInfo);
         final var assetMetaContexts = AssetMetaContext.mapAssetMetas(globalConfig);
+
+        final var unknownSource = unknownOracleSource(assetMetaContexts);
+        if (unknownSource != null) {
+          // latestSlot stays: a config from before this slot is still newer than the current one
+          this.refusedData = data;
+          logUnknownOracleSource(slot, unknownSource);
+          for (final var listener : listeners) {
+            try {
+              listener.onUnknownOracleSource(slot, unknownSource);
+            } catch (final RuntimeException ex) {
+              // not repeated for the next delivery, so the others must still hear of it
+              logger.log(ERROR, "GlobalConfig listener failed handling an unknown oracle source.", ex);
+            }
+          }
+          return;
+        }
 
         final var previousAssetMetaMap = this.assetMetaMap;
         // taken before the check, as at the start
@@ -742,6 +777,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
           this.invalidGlobalConfig.signalAll();
         } else {
           this.latestSlot = slot;
+          this.refusedData = null;
           this.assetMetaMap = assetMetaMap;
           this.globalConfigUpdate = new GlobalConfigUpdate(slot, assetMetaContexts, data);
           persistGlobalConfig(globalConfigFilePath, data);

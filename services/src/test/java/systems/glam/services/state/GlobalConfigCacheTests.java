@@ -1317,6 +1317,155 @@ final class GlobalConfigCacheTests {
     assertEquals(List.of(List.of(newMint)), queued);
   }
 
+  private record ListenerCall(String name, List<Object> args) {
+
+  }
+
+  /// Keeps every call in order: a refusal must be the only thing a listener hears of.
+  private static GlobalConfigListener recordingListener(final List<ListenerCall> calls) {
+    return (GlobalConfigListener) java.lang.reflect.Proxy.newProxyInstance(
+        GlobalConfigListener.class.getClassLoader(),
+        new Class<?>[]{GlobalConfigListener.class},
+        (proxy, method, args) -> switch (method.getName()) {
+          case "hashCode" -> System.identityHashCode(proxy);
+          case "equals" -> proxy == args[0];
+          default -> {
+            calls.add(new ListenerCall(method.getName(), List.of(args)));
+            yield null;
+          }
+        }
+    );
+  }
+
+  private static List<String> names(final List<ListenerCall> calls) {
+    return calls.stream().map(ListenerCall::name).toList();
+  }
+
+  private static byte[] withUnknownOracleSource(final int index, final AssetMeta... assetMetas) {
+    final byte[] unknown = withAssetMetas(assetMetas);
+    unknown[GlobalConfig.ASSET_METAS_OFFSET + Integer.BYTES + (index * AssetMeta.BYTES) + AssetMeta.ORACLE_SOURCE_OFFSET] = (byte) 200;
+    assertNull(GlobalConfig.read(unknown, 0).assetMetas()[index].oracleSource());
+    return unknown;
+  }
+
+  /// An entry that moved to an unknown source, one that was added with it, and one that took the
+  /// place of another.
+  private static Map<byte[], Integer> updatesWithAnUnknownOracleSource() {
+    final var metas = GlobalConfig.read(globalConfigData, 0).assetMetas();
+    final int last = metas.length - 1;
+    final var other = new AssetMeta(newKey(71), 5, newKey(72), OracleSource.PythLazer, 30, 0, metas[0].padding());
+    final var appended = Arrays.copyOf(metas, metas.length + 1);
+    appended[metas.length] = other;
+    final var replaced = metas.clone();
+    replaced[last] = other;
+    return Map.of(
+        withUnknownOracleSource(last, metas), last,
+        withUnknownOracleSource(metas.length, appended), metas.length,
+        withUnknownOracleSource(last, replaced), last
+    );
+  }
+
+  private static long unknownSourceLogs() {
+    return LOG_RECORDS.records.stream()
+        .filter(r -> r.getMessage().contains("GlobalConfig Unknown Oracle Source"))
+        .count();
+  }
+
+  @Test
+  void anUpdateWithAnUnknownOracleSourceIsRefusedAndTheConfigKept(@TempDir final Path tempDir) throws IOException {
+    final var configProgram = GlamAccounts.MAIN_NET.configProgram();
+    final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
+    for (final var update : updatesWithAnUnknownOracleSource().entrySet()) {
+      for (final boolean fetched : new boolean[]{false, true}) {
+        LOG_RECORDS.records.clear();
+        final var mintCache = new InMemoryMintCache();
+        final var queued = new ArrayList<List<PublicKey>>();
+        final var cache = createCache(tempDir, mintCache, recordingFetcher(queued), Duration.ofSeconds(30));
+        queued.clear();
+        final var calls = new ArrayList<ListenerCall>();
+        cache.subscribe(recordingListener(calls));
+        final var before = cache.globalConfigUpdate();
+        final var assetMetaMap = cache.assetMetaMap;
+        final byte[] file = Files.readAllBytes(globalConfigFile);
+
+        // the second time as a later poll of the same account
+        for (final long slot : new long[]{before.slot() + 10, before.slot() + 20}) {
+          final var account = accountInfo(slot, configProgram, update.getKey());
+          if (fetched) {
+            cache.accept(List.of(account, mintAccount(USDC, 6)), Map.of(GLOBAL_CONFIG_KEY, account));
+            assertEquals(6, mintCache.get(USDC).decimals(), "the rest of the delivery still counts");
+          } else {
+            cache.accept(account);
+          }
+          assertSame(before, cache.globalConfigUpdate());
+          assertSame(assetMetaMap, cache.assetMetaMap);
+          assertArrayEquals(file, Files.readAllBytes(globalConfigFile));
+          assertEquals(List.of(), queued);
+          assertUnlocked(cache);
+
+          assertEquals(List.of("onUnknownOracleSource"), names(calls));
+          assertEquals(1, unknownSourceLogs());
+        }
+        assertEquals(before.slot() + 10, calls.getFirst().args().getFirst());
+        final var refused = (AssetMetaContext) calls.getFirst().args().getLast();
+        final var expected = GlobalConfig.read(update.getKey(), 0).assetMetas()[update.getValue()];
+        assertEquals(expected.asset(), refused.asset());
+        assertEquals(expected.oracle(), refused.oracle());
+        assertNull(refused.oracleSource());
+
+        // a config from before the refused one is not held back, and the refused one is news again after it
+        cache.accept(accountInfo(before.slot() + 5, configProgram, withBaseFeeBumped(1)));
+        assertEquals(before.slot() + 5, cache.globalConfigUpdate().slot());
+        cache.accept(accountInfo(before.slot() + 30, configProgram, update.getKey()));
+        assertEquals(before.slot() + 5, cache.globalConfigUpdate().slot());
+        assertEquals(List.of("onUnknownOracleSource", "onUnknownOracleSource"), names(calls));
+
+        // as it is once the account held the current config again
+        cache.accept(accountInfo(before.slot() + 40, configProgram, withBaseFeeBumped(1)));
+        cache.accept(accountInfo(before.slot() + 50, configProgram, update.getKey()));
+        assertEquals(3, calls.size());
+
+        cache.accept(accountInfo(before.slot() + 60, configProgram, withBaseFeeBumped(2)));
+        assertEquals(before.slot() + 60, cache.globalConfigUpdate().slot());
+        assertEquals(3, calls.size());
+      }
+    }
+  }
+
+  /// The refusal is reported once, so a listener that fails must not cost another one its call, nor
+  /// the delivery its other accounts.
+  @Test
+  void aRefusedUpdateReachesEveryListenerThoughEachThrows(@TempDir final Path tempDir) {
+    final var mintCache = new InMemoryMintCache();
+    final var cache = createCache(tempDir, mintCache, recordingFetcher(new ArrayList<>()), Duration.ofSeconds(30));
+    final var before = cache.globalConfigUpdate();
+    final var called = new ArrayList<Integer>();
+    for (int i = 0; i < 2; ++i) {
+      final int id = i;
+      cache.subscribe(new GlobalConfigListener() {
+        @Override
+        public void onUnknownOracleSource(final long slot, final AssetMetaContext assetMeta) {
+          called.add(id);
+          throw new IllegalStateException("listener " + id);
+        }
+      });
+    }
+
+    for (int i = 1; i <= 2; ++i) {
+      final var refused = accountInfo(
+          before.slot() + i, GlamAccounts.MAIN_NET.configProgram(), withUnknownFirstOracleSource()
+      );
+      cache.accept(List.of(refused, mintAccount(USDC, 6)), Map.of(GLOBAL_CONFIG_KEY, refused));
+      assertEquals(Set.of(0, 1), Set.copyOf(called));
+      assertEquals(2, called.size());
+      assertEquals(6, mintCache.get(USDC).decimals());
+      assertSame(before, cache.globalConfigUpdate());
+      assertUnlocked(cache);
+    }
+    final var thrown = LOG_RECORDS.records.stream().map(LogRecord::getThrown).filter(Objects::nonNull).map(Throwable::getMessage);
+    assertEquals(Set.of("listener 0", "listener 1"), thrown.collect(Collectors.toSet()));
+  }
+
   @Test
   void aFileLoadedConfigSortsMultipleOraclesPerAsset(@TempDir final Path tempDir) {
     final var config = GlobalConfig.read(globalConfigData, 0);

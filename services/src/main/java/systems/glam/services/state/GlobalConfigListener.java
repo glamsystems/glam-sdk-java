@@ -62,6 +62,13 @@ public interface GlobalConfigListener {
                                      final AssetMetaContext assetMeta) {
   }
 
+  /// An update names an oracle source that this version does not know, so `assetMeta.oracleSource()`
+  /// is null. It is refused before any other method is called for it, and unlike a config that is
+  /// rejected it leaves the cache with the config it has. The same update delivered again is
+  /// reported again only if a different config came in between.
+  default void onUnknownOracleSource(final long slot, final AssetMetaContext assetMeta) {
+  }
+
   default void onInconsistentOracleSourceAcrossConfigs(final long slot,
                                                        final OracleSource previousOracleSource,
                                                        final AssetMetaContext assetMeta) {
