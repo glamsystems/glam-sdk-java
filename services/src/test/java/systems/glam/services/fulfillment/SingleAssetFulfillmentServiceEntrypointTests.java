@@ -232,6 +232,13 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
   /// A websocket manager that counts its connection checks, throwing past the budget, and counts
   /// `closed` down when it is closed.
   private static WebSocketManager webSocketManager(final AtomicInteger connectionChecks, final CountDownLatch closed) {
+    return webSocketManager(connectionChecks, closed, false);
+  }
+
+  /// `closedItself` is what the manager answers to `closed()`.
+  private static WebSocketManager webSocketManager(final AtomicInteger connectionChecks,
+                                                   final CountDownLatch closed,
+                                                   final boolean closedItself) {
     return (WebSocketManager) Proxy.newProxyInstance(
         WebSocketManager.class.getClassLoader(),
         new Class<?>[]{WebSocketManager.class},
@@ -242,6 +249,7 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
             }
             yield null;
           }
+          case "closed" -> closedItself;
           case "close" -> {
             closed.countDown();
             yield null;
@@ -451,6 +459,53 @@ final class SingleAssetFulfillmentServiceEntrypointTests {
           "The fulfillment service has ended, exiting for a supervisor to restart the process; the worker's own record names what ended it."
       );
     }
+  }
+
+  /// Nothing reopens a manager that closed itself, so the service would miss every websocket update
+  /// from then on without a word. It says so and runs on: its fetches still find every change.
+  @Test
+  void aClosedWebSocketManagerIsReportedAndTheServiceRunsOn() throws InterruptedException {
+    final var connectionChecks = new AtomicInteger();
+    final var workerInterrupted = new CountDownLatch(1);
+    final var entrypoint = new SingleAssetFulfillmentServiceEntrypoint(
+        webSocketManager(connectionChecks, new CountDownLatch(1), true),
+        epochInfoService(() -> {
+        }),
+        txMonitorService(() -> {
+        }),
+        fulfillmentService(() -> awaitInterrupt(workerInterrupted))
+    );
+    final var runner = new Thread(entrypoint::run, "fulfillment-entrypoint");
+    try (final var log = LogCapture.attach(LOGGER_NAME)) {
+      runner.start();
+      try {
+        awaitPacingWait(runner, connectionChecks);
+        log.assertLogged(Level.SEVERE, "The websocket manager is closed");
+        assertEquals(1L, workerInterrupted.getCount(), "the fulfillment service must run on");
+      } finally {
+        runner.interrupt();
+        runner.join(Workers.FIXTURE_DEADLINE_MILLIS);
+      }
+    }
+  }
+
+  @Test
+  void aClosedWebSocketManagerIsReportedOnce() {
+    final var connectionChecks = new AtomicInteger();
+    final var open = new SingleAssetFulfillmentServiceEntrypoint.WebSocketCheck(
+        webSocketManager(connectionChecks, new CountDownLatch(1), false)
+    );
+    final var closed = new SingleAssetFulfillmentServiceEntrypoint.WebSocketCheck(
+        webSocketManager(connectionChecks, new CountDownLatch(1), true)
+    );
+    try (final var log = LogCapture.attach(LOGGER_NAME)) {
+      open.run();
+      assertTrue(log.messages().isEmpty(), () -> log.messages().toString());
+      closed.run();
+      closed.run();
+      assertEquals(1, log.messages().size(), () -> log.messages().toString());
+    }
+    assertEquals(3, connectionChecks.get(), "every pass checks the connection");
   }
 
   /// A loop that swallows its interrupt (as ravina's epoch loop could before 25.8.0, when its

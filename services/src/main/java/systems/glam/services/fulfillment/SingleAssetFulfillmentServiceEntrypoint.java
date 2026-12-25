@@ -315,6 +315,26 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
     Pages.awaitDelivery(refusal, Pages.post(notifyClient, refusal, logger, refusal), Pages.PAGE_DELIVERY_SECONDS, SECONDS, logger);
   }
 
+  /// Checks the connection, and reports a manager that closed itself, once: nothing reopens it, so the
+  /// service would miss every websocket update from then on without a word.
+  static final class WebSocketCheck {
+
+    private final WebSocketManager webSocketManager;
+    private boolean reportedClosed;
+
+    WebSocketCheck(final WebSocketManager webSocketManager) {
+      this.webSocketManager = webSocketManager;
+    }
+
+    void run() {
+      webSocketManager.checkConnection();
+      if (!reportedClosed && webSocketManager.closed()) {
+        reportedClosed = true;
+        logger.log(ERROR, "The websocket manager is closed, and its own record says why; until the process restarts, the fulfillment service sees changes only when it fetches.");
+      }
+    }
+  }
+
   /// Runs the services until the fulfillment worker ends, then interrupts the others and returns,
   /// without waiting for them to end, for `main` to end the process: nothing restarts the worker,
   /// nor a transaction monitor that has stopped. An interrupt ends it too, quietly.
@@ -332,8 +352,9 @@ public record SingleAssetFulfillmentServiceEntrypoint(WebSocketManager webSocket
       // one may still land (a publication verdict whose mayStillLand() is true, a stopped
       // monitor's among them) while the restarted process rebuilds and sends fulfill again, and
       // the on-chain fulfill instruction tolerates being executed twice.
+      final var webSocketCheck = new WebSocketCheck(webSocketManager);
       for (; ; ) {
-        webSocketManager.checkConnection();
+        webSocketCheck.run();
         try {
           // paces the connection checks, and ends the pause as soon as the worker ends
           fulfillment.get(3, SECONDS);
