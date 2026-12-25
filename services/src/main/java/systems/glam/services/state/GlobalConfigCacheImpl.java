@@ -301,6 +301,9 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
     }
 
     final var previousOracleSourceMap = HashMap.<PublicKey, OracleSource>newHashMap(previousAssetMetaContexts.length);
+    for (final var previous : previousAssetMetaContexts) {
+      previousOracleSourceMap.put(previous.oracle(), previous.oracleSource());
+    }
     for (int i = 0, to = Math.min(previousAssetMetaContexts.length, assetMetaContexts.length); i < to; ++i) {
       final var previous = previousAssetMetaContexts[i];
       final var current = assetMetaContexts[i];
@@ -396,8 +399,6 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
         }
         // return null; TODO: Currently allowed in production env, return null once updated.
       }
-
-      previousOracleSourceMap.put(previous.oracle(), previous.oracleSource());
     }
 
     if (assetMetaContexts.length > previousAssetMetaContexts.length) {

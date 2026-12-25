@@ -1467,6 +1467,38 @@ final class GlobalConfigCacheTests {
   }
 
   @Test
+  void anOracleSourceChangeBehindARemovedEntryIsRejected(@TempDir final Path tempDir) {
+    final var configProgram = GlamAccounts.MAIN_NET.configProgram();
+    final var metas = GlobalConfig.read(globalConfigData, 0).assetMetas();
+    final var last = metas[metas.length - 1];
+    assertEquals(1, Arrays.stream(metas).filter(meta -> meta.oracle().equals(last.oracle())).count());
+    final var otherSource = last.oracleSource() == OracleSource.PythLazer ? OracleSource.PythPull : OracleSource.PythLazer;
+    // the last entry moves down to an index that the shorter config still has
+    final var shorter = Arrays.copyOfRange(metas, 1, metas.length);
+
+    final var accepting = createCache(tempDir);
+    accepting.accept(accountInfo(accepting.globalConfigUpdate().slot() + 1, configProgram, withAssetMetas(shorter)));
+    assertEquals(shorter.length, accepting.globalConfigUpdate().assetMetaContexts().length);
+
+    final var changed = shorter.clone();
+    changed[changed.length - 1] = new AssetMeta(
+        last.asset(), last.decimals(), last.oracle(), otherSource, last.maxAgeSeconds(), last.priority(), last.padding()
+    );
+    final var cache = createCache(tempDir);
+    final var calls = new ArrayList<ListenerCall>();
+    cache.subscribe(recordingListener(calls));
+    final long slot = cache.globalConfigUpdate().slot() + 1;
+    cache.accept(accountInfo(slot, configProgram, withAssetMetas(changed)));
+    assertNull(cache.globalConfig());
+    assertUnlocked(cache);
+    final var rejection = calls.getLast();
+    assertEquals("onInconsistentOracleSourceAcrossConfigs", rejection.name());
+    assertEquals(slot, rejection.args().getFirst());
+    assertEquals(last.oracleSource(), rejection.args().get(1));
+    assertEquals(last.oracle(), ((AssetMetaContext) rejection.args().getLast()).oracle());
+  }
+
+  @Test
   void aFileLoadedConfigSortsMultipleOraclesPerAsset(@TempDir final Path tempDir) {
     final var config = GlobalConfig.read(globalConfigData, 0);
     final var metas = config.assetMetas();
