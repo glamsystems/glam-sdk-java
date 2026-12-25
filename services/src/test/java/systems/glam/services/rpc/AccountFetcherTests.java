@@ -1235,6 +1235,7 @@ final class AccountFetcherTests {
 
       assertEquals(List.of(List.of(fresh)), rpc.calls, fixture);
       assertEquals(List.of(Map.of()), consumer.received, fixture);
+      assertTrue(future.isDone(), fixture);
       assertEquals(Map.of(), future.join().accountMap(), fixture);
       assertEquals(2, uniqueConsumer.received.size(), fixture);
       assertEquals(Map.of(), uniqueConsumer.received.getFirst(), fixture);

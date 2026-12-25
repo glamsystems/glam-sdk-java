@@ -1,5 +1,6 @@
 package systems.glam.services.state;
 
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -168,6 +169,13 @@ final class GlobalConfigCacheTests {
     capturedLogger.setUseParentHandlers(false);
     capturedLogger.addHandler(LOG_RECORDS);
     globalConfigData = ResourceUtil.readResource("accounts/glam/global/" + GLOBAL_CONFIG_KEY + ".json.gz");
+  }
+
+  /// A mutation run launches each test on its own in one JVM, `beforeAll` included: a handler left
+  /// behind would record every event once more with each launch.
+  @AfterAll
+  static void afterAll() {
+    capturedLogger.removeHandler(LOG_RECORDS);
   }
 
   private static GlobalConfigCacheImpl createCache(final Path tempDir) {
@@ -1611,6 +1619,39 @@ final class GlobalConfigCacheTests {
     assertArrayEquals(withBaseFeeBumped(2), cache.globalConfigUpdate().data());
   }
 
+  /// An account can arrive after a newer read of it. What it holds is old news then: no listener
+  /// hears of it, and nothing is logged.
+  @Test
+  void aLateDeliveryIsNoNews(@TempDir final Path tempDir) {
+    final var cache = createCache(tempDir);
+    final var configProgram = GlamAccounts.MAIN_NET.configProgram();
+    final long slot = cache.globalConfigUpdate().slot() + 10;
+    final byte[] current = withBaseFeeBumped(1);
+    cache.accept(accountInfo(slot, configProgram, current));
+    final var installed = cache.globalConfigUpdate();
+    assertEquals(slot, installed.slot());
+    final var calls = new ArrayList<ListenerCall>();
+    cache.subscribe(recordingListener(calls));
+    LOG_RECORDS.records.clear();
+
+    // the current config comes last: seen again late, it must not reopen the slots before the newest
+    final var deliveries = List.of(
+        withAdded(meta(newKey(91), 5, newKey(93), OracleSource.PythLazer)),
+        withFirstAssetDecimalsBumped(),
+        withUnknownFirstOracleSource(),
+        current
+    );
+    for (final long late : new long[]{slot - 1, slot}) {
+      for (final byte[] data : deliveries) {
+        cache.accept(accountInfo(late, configProgram, data));
+        assertSame(installed, cache.globalConfigUpdate());
+        assertEquals(List.of(), names(calls));
+        assertEquals(List.of(), LOG_RECORDS.records);
+        assertUnlocked(cache);
+      }
+    }
+  }
+
   @Test
   void aConfigThatCannotBeReadDoesNotHoldBackAnUpdate(@TempDir final Path tempDir) {
     final var cache = createCache(tempDir);
@@ -2863,6 +2904,28 @@ final class GlobalConfigCacheTests {
       runner.interrupt();
       runner.join(Workers.FIXTURE_DEADLINE_MILLIS);
     }
+  }
+
+  /// Every asset that is priced is looked up, from any thread: lookups that agree with the config
+  /// must not wait for one another.
+  @Test
+  void lookupsThatAgreeDoNotExcludeEachOther(@TempDir final Path tempDir) throws Exception {
+    final var cache = createCache(tempDir);
+    final var sixDecimals = MintContext.createContext(SolanaAccounts.MAIN_NET, USDC, 6, 0);
+    final var lookup = new FutureTask<>(() -> cache.topPriorityForMintChecked(sixDecimals));
+    final var worker = new Thread(lookup, "global-config-lookup");
+    final var readLock = cache.lock.readLock();
+    readLock.lock();
+    try {
+      worker.start();
+      awaitTrue("the lookup returned or waits for the lock", () -> lookup.isDone() || cache.lock.hasQueuedThread(worker));
+      assertTrue(lookup.isDone(), "another reader must not hold the lookup up");
+    } finally {
+      readLock.unlock();
+      Workers.joinWithin(worker, "the lookup must return once the lock is free");
+    }
+    assertEquals(USDC, lookup.get().asset());
+    assertUnlocked(cache);
   }
 
   /// `accept` holds the lock while its listeners run: whoever asks for a refresh that is already
