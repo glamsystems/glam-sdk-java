@@ -188,17 +188,20 @@ public abstract class BaseFulfillmentService extends BaseDelegateService
   protected final void awaitChange(final long delayNanos) throws InterruptedException {
     final long minCheckStateDelayNanos = serviceContext.minCheckStateDelayNanos();
     final long maxCheckStateDelayNanos = serviceContext.maxCheckStateDelayNanos();
+    final long waitNanos = Math.min(Math.max(delayNanos, minCheckStateDelayNanos), maxCheckStateDelayNanos);
+    final long remainingNanos;
     lock.lock();
     try {
-      final long waitNanos = Math.min(Math.max(delayNanos, minCheckStateDelayNanos), maxCheckStateDelayNanos);
-      final long remainingNanos = stateChange.awaitNanos(waitNanos);
-      // what passed of this wait, not of the ceiling: a shorter wait woken early has slept
-      // only part of its own delay, and the floor still applies to it
-      final long sleptNanos = waitNanos - remainingNanos;
-      NANOSECONDS.sleep(floorTopUpNanos(sleptNanos, minCheckStateDelayNanos));
+      remainingNanos = stateChange.awaitNanos(waitNanos);
     } finally {
       lock.unlock();
     }
+    // what passed of this wait, not of the ceiling: a shorter wait woken early has slept
+    // only part of its own delay, and the floor still applies to it
+    final long sleptNanos = waitNanos - remainingNanos;
+    // without the lock, which the websocket's thread takes for each wake-up: one that comes during
+    // this sleep has nobody to wake, and the fetch after it sees what changed
+    NANOSECONDS.sleep(floorTopUpNanos(sleptNanos, minCheckStateDelayNanos));
   }
 
   /// The rest of the minimum delay a wait that slept `sleptNanos` short of it still owes: the

@@ -967,9 +967,9 @@ final class SingleAssetFulfillmentServiceTests {
   // empty) both read synchronously, with no wait for the waiter thread to run. Every
   // remaining wait is bounded by Workers.FIXTURE_DEADLINE_MILLIS, well inside the mutation
   // watchdog's budget, and every waiter is interrupted and joined in a finally. The floor
-  // checks are the exception: their woken waiter sleeps out the floor holding the lock, so
-  // they read the wake through a join allowed the floor on top of the deadline, and their
-  // waits outlast that join by seconds, so a lost wake-up still fails it.
+  // checks are the exception: their woken waiter sleeps out the floor, so they read the wake
+  // through a join allowed the floor on top of the deadline, and their waits outlast that join
+  // by seconds, so a lost wake-up still fails it.
 
   /// Starts a thread in [BaseFulfillmentService#awaitChange(long)]. It is a daemon so that a
   /// mutant which strands it in an uninterruptible lock acquire cannot hold the JVM open.
@@ -1002,8 +1002,8 @@ final class SingleAssetFulfillmentServiceTests {
   }
 
   /// Whether a thread waits on the state-change condition, read under the service lock. The
-  /// acquire is bounded: a just-woken waiter holds the lock through its minimum-delay top-up,
-  /// and one that left awaitChange without releasing it must fail here, not hang the test.
+  /// acquire is bounded: a waiter that left awaitChange without releasing the lock must fail
+  /// here, not hang the test.
   private static boolean hasWaiters(final BaseFulfillmentService service) throws InterruptedException {
     assertTrue(
         service.lock.tryLock(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS),
@@ -1028,7 +1028,7 @@ final class SingleAssetFulfillmentServiceTests {
     assertFalse(service.lock.isLocked(), "awaitChange returned without releasing the service lock");
   }
 
-  /// A woken waiter sleeps out the rest of its floor, holding the service lock, before it
+  /// A woken waiter sleeps out the rest of its floor before it
   /// leaves awaitChange. The join allows that floor on top of the fixture deadline, so the
   /// woken path is bounded far above what it sleeps and the floor test's lower bound is the
   /// one that judges it. A lost wake-up fails here while the waiter's own wait outlasts the
@@ -1162,6 +1162,32 @@ final class SingleAssetFulfillmentServiceTests {
         service.lock.unlock();
       }
       assertTrue(leftInterrupted.get(Workers.FIXTURE_DEADLINE_MILLIS, MILLISECONDS));
+    } finally {
+      stop(service, waiter);
+    }
+  }
+
+  /// The websocket's thread takes the same lock to wake the service, so a waiter that slept out its
+  /// minimum delay with the lock held would block every update for as long.
+  @Test
+  void aWokenWaitSleepsOutTheFloorWithoutTheLock() throws InterruptedException {
+    final long floorNanos = SECONDS.toNanos(30L);
+    final var ctx = new ScriptedContext(floorNanos, floorNanos);
+    final var service = harness(NoticePeriodType.Hard, TimeUnit.Second, 100L, false, ctx).service;
+    final var waiter = startWaiter(service, floorNanos);
+    try {
+      awaitParked(service, waiter);
+      service.wakeUp();
+      final long deadline = System.nanoTime() + MILLISECONDS.toNanos(Workers.FIXTURE_DEADLINE_MILLIS);
+      // The woken waiter owns the lock before it leaves its queue, so read in this order, neither
+      // queued nor locked means that it has taken the lock and released it.
+      while (service.lock.hasQueuedThread(waiter) || service.lock.isLocked()) {
+        assertTrue(System.nanoTime() < deadline, "the woken waiter keeps the lock while it sleeps out the floor");
+        //noinspection BusyWait
+        Thread.sleep(1L);
+      }
+      assertFalse(hasWaiters(service), "wakeUp() must wake the parked waiter");
+      assertTrue(waiter.isAlive(), "the woken waiter still owes the floor");
     } finally {
       stop(service, waiter);
     }
