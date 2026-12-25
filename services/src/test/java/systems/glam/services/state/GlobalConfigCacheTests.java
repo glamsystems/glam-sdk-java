@@ -1819,6 +1819,64 @@ final class GlobalConfigCacheTests {
     assertUnlocked(cache);
   }
 
+  /// The mismatch was seen against a config that a newer one has replaced before the lookup got the
+  /// write lock: only the newer one may be judged.
+  @Test
+  void aLookupIsJudgedByTheConfigInstalledWhileItWaited(@TempDir final Path tempDir) throws Exception {
+    final var metas = GlobalConfig.read(globalConfigData, 0).assetMetas();
+    assertEquals(USDC, metas[0].asset());
+    assertEquals(1, Arrays.stream(metas).filter(meta -> meta.asset().equals(USDC)).count());
+    final var configProgram = GlamAccounts.MAIN_NET.configProgram();
+    final var nineDecimals = MintContext.createContext(SolanaAccounts.MAIN_NET, USDC, 9, 0);
+
+    // the newer config no longer has the mint, agrees with it, or disagrees with it as well
+    for (final int newerDecimals : new int[]{-1, 9, 7}) {
+      final var newerMetas = newerDecimals < 0 ? Arrays.copyOfRange(metas, 1, metas.length) : metas.clone();
+      if (newerDecimals >= 0) {
+        final var usdc = metas[0];
+        newerMetas[0] = new AssetMeta(USDC, newerDecimals, usdc.oracle(), usdc.oracleSource(),
+            usdc.maxAgeSeconds(), usdc.priority(), usdc.padding()
+        );
+      }
+      final var newerFile = FileUtils.resolveCompressedAccountPath(tempDir.resolve(newerDecimals + ""), GLOBAL_CONFIG_KEY);
+      final var newer = (GlobalConfigCacheImpl) start(
+          newerFile, NULL_MINT_CACHE, rpcCaller(accountInfo(7L, configProgram, withAssetMetas(newerMetas))), new ArrayList<>()
+      ).join();
+      final var newerUpdate = newer.globalConfigUpdate();
+
+      final var cache = createCache(tempDir);
+      final var calls = new ArrayList<ListenerCall>();
+      cache.subscribe(recordingListener(calls));
+      final var lookup = new FutureTask<>(() -> cache.topPriorityForMintChecked(nineDecimals));
+      final var worker = new Thread(lookup, "global-config-lookup");
+      final var readLock = cache.lock.readLock();
+      readLock.lock();
+      try {
+        worker.start();
+        awaitTrue("the lookup waits to invalidate or is done", () -> cache.lock.hasQueuedThread(worker) || lookup.isDone());
+        assertFalse(lookup.isDone(), "the lookup must wait for the write lock");
+        cache.globalConfigUpdate = newerUpdate;
+        cache.assetMetaMap = newer.assetMetaMap;
+      } finally {
+        readLock.unlock();
+        Workers.joinWithin(worker, "the lookup must return once the lock is free");
+      }
+
+      if (newerDecimals == 7) {
+        assertInstanceOf(IllegalStateException.class, assertThrows(ExecutionException.class, lookup::get).getCause());
+        assertNull(cache.globalConfig());
+        assertEquals(List.of("onInvalidDecimals"), names(calls));
+        assertEquals(7, ((AssetMetaContext) calls.getFirst().args().get(2)).decimals());
+        assertSame(newerUpdate, calls.getFirst().args().getLast());
+      } else {
+        assertSame(newerDecimals < 0 ? null : newer.topPriorityForMint(USDC), lookup.get());
+        assertSame(newerUpdate, cache.globalConfig());
+        assertEquals(List.of(), calls);
+      }
+      assertUnlocked(cache);
+    }
+  }
+
   private static GlobalConfigListener throwingListener(final List<ListenerCall> calls) {
     final var recording = recordingListener(calls);
     return (GlobalConfigListener) java.lang.reflect.Proxy.newProxyInstance(

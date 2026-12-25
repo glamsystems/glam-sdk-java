@@ -117,7 +117,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
     try {
       final var assetMetaMap = this.assetMetaMap;
       if (assetMetaMap == null) {
-        // the cache has been invalidated; treat as a miss until a valid config is re-accepted
+        // the cache has been invalidated: a miss
         return null;
       }
       final var assetMetaEntries = assetMetaMap.get(mint);
@@ -171,30 +171,17 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
   }
 
   private AssetMetaContext topPriorityForMintChecked(final PublicKey mint, final int mintDecimals) {
-    final AssetMetaContext assetMeta;
-    readLock.lock();
-    try {
-      final var assetMetaMap = this.assetMetaMap;
-      if (assetMetaMap == null) {
-        // the cache has been invalidated; treat as a miss until a valid config is re-accepted
-        return null;
-      }
-      final var assetMetaEntries = assetMetaMap.get(mint);
-      if (assetMetaEntries == null) {
-        return null;
-      }
-      assetMeta = assetMetaEntries[0];
-      if (mintDecimals == assetMeta.decimals()) {
-        return assetMeta;
-      }
-    } finally {
-      readLock.unlock();
+    final var seen = topPriorityForMint(mint);
+    if (seen == null || mintDecimals == seen.decimals()) {
+      return seen;
     }
 
     writeLock.lock();
     try {
-      if (this.assetMetaMap == null) {
-        return null;
+      // a newer config may have been installed, or this one invalidated, before the lock was free
+      final var assetMeta = topPriorityForMint(mint);
+      if (assetMeta == null || mintDecimals == assetMeta.decimals()) {
+        return assetMeta;
       }
       final var globalConfigUpdate = this.globalConfigUpdate;
       this.globalConfigUpdate = null;
