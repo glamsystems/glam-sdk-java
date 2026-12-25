@@ -1,5 +1,6 @@
 package systems.glam.services.state;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import systems.glam.services.mints.MintContext;
 import systems.glam.services.rpc.AccountConsumer;
 import systems.glam.services.tests.RecordingHeartbeat;
 import systems.glam.services.tests.ResourceUtil;
+import systems.glam.services.tests.StrictJson;
 import systems.glam.services.tests.Workers;
 
 import java.io.ByteArrayOutputStream;
@@ -133,6 +135,18 @@ final class GlobalConfigCacheTests {
   @BeforeEach
   void clearLog() {
     LOG_RECORDS.records.clear();
+  }
+
+  /// Log events are read by machines: each one that any test here causes must be a JSON object.
+  @AfterEach
+  void everyLoggedEventIsJson() {
+    for (final var record : LOG_RECORDS.records) {
+      final var message = record.getMessage();
+      if (message != null && message.stripLeading().startsWith("{")) {
+        final var event = assertDoesNotThrow(() -> StrictJson.parseObject(message), message);
+        assertNotNull(event.get("event"), message);
+      }
+    }
   }
 
   private static void assertLogged(final String event) {

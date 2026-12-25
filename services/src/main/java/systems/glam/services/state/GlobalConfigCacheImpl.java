@@ -192,6 +192,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
                "event": "GlobalConfig decimals for Asset does not match Mint",
                "mintDecimals": %d,
                "entry": %s
+              }
               """,
           mintDecimals, assetMeta.toJson()
       );
@@ -285,7 +286,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
                "event": "GlobalConfig Oracle Removed",
                "slot": %s,
                "previousLen": %d,
-               "newLen": %d,
+               "newLen": %d
               }
               """,
           Long.toUnsignedString(slot), previousAssetMetaContexts.length, assetMetaContexts.length
@@ -347,6 +348,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
                        "index": %d,
                        "previous": %s,
                        "new": %s
+                      }
                       """,
                   Long.toUnsignedString(slot), i,
                   previous.toJson(), current.toJson()
@@ -500,6 +502,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
                  "mintDecimals": %d,
                  "index": %d,
                  "entry": %s
+                }
                 """,
             Long.toUnsignedString(slot), mintContext.decimals(), i, assetMeta.toJson()
         );
@@ -515,6 +518,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
                  "slot": %s,
                  "index": %d,
                  "entry": %s
+                }
                 """,
             Long.toUnsignedString(slot), i, assetMeta.toJson()
         );
