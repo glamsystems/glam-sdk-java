@@ -23,6 +23,7 @@ import systems.glam.services.execution.InstructionProcessor;
 import systems.glam.services.fulfillment.accounting.RedemptionSummary;
 import systems.glam.services.mints.MintContext;
 import systems.glam.services.tests.LogCapture;
+import systems.glam.services.tests.StrictJson;
 import systems.glam.services.tests.UnsentTransactions;
 import systems.glam.services.tests.Workers;
 
@@ -81,6 +82,14 @@ final class SingleAssetFulfillmentServiceTests {
                                                 final TimeUnit timeUnit,
                                                 final long redeemNoticePeriod,
                                                 final PublicKey mintKey) {
+    return stateClient(redeemType, timeUnit, redeemNoticePeriod, mintKey, "Test Vault");
+  }
+
+  private static StateAccountClient stateClient(final NoticePeriodType redeemType,
+                                                final TimeUnit timeUnit,
+                                                final long redeemNoticePeriod,
+                                                final PublicKey mintKey,
+                                                final String name) {
     final var stateAccount = new StateAccount(
         STATE_KEY,
         StateAccount.DISCRIMINATOR,
@@ -93,7 +102,7 @@ final class SingleAssetFulfillmentServiceTests {
         BASE_ASSET_MINT,
         9,
         0,
-        fixLength("Test Vault"),
+        fixLength(name),
         0L,
         0L,
         mintKey,
@@ -365,7 +374,12 @@ final class SingleAssetFulfillmentServiceTests {
                                  final long noticePeriod,
                                  final boolean softRedeem,
                                  final ScriptedContext ctx) {
-    final var stateClient = stateClient(redeemType, timeUnit, noticePeriod);
+    return harness(softRedeem, ctx, stateClient(redeemType, timeUnit, noticePeriod));
+  }
+
+  private static Harness harness(final boolean softRedeem,
+                                 final ScriptedContext ctx,
+                                 final StateAccountClient stateClient) {
     final var vaultMintContext = MintContext.createContext(SOLANA, MINT_PDA, 6, SOLANA.tokenProgram());
     final var baseAssetMintContext = MintContext.createContext(SOLANA, BASE_ASSET_MINT, 9, SOLANA.tokenProgram());
     final var service = (SingleAssetFulfillmentService) FulfillmentService.createSingleAssetService(
@@ -492,6 +506,29 @@ final class SingleAssetFulfillmentServiceTests {
         batch.getLast()
     );
     assertEquals(List.of(), harness.ctx.backoffs);
+  }
+
+  /// The name is free text from the state account.
+  @Test
+  void theNavIsLoggedAsJsonWhateverTheVaultIsCalled() {
+    final var harness = harness(
+        false,
+        new ScriptedContext(MILLISECONDS.toNanos(5), MILLISECONDS.toNanos(30)),
+        stateClient(NoticePeriodType.Hard, TimeUnit.Second, 100L, MINT_PDA, "The \"A\\B\" Vault")
+    );
+    harness.serveAccounts(500L, 4_000_000L, 2_000_000_000L, queueData());
+    harness.ctx.clock = clock(500L, 10_000L);
+    harness.ctx.feePayerLow.add(false);
+
+    try (final var logs = LogCapture.attach(LOGGER_NAME)) {
+      harness.service.run();
+      final var nav = logs.messages().stream().filter(m -> m != null && m.startsWith("{")).toList();
+      assertEquals(1, nav.size(), () -> logs.messages().toString());
+      assertEquals(
+          Map.of("name", "\"The \\\"A\\\\B\\\" Vault\"", "mintSupply", "4", "baseSupply", "2", "nav", "\"0.5\""),
+          StrictJson.parseObject(nav.getFirst())
+      );
+    }
   }
 
   /// A dry run leaves the redemption pending, so every pass finds it again: each simulates it once and

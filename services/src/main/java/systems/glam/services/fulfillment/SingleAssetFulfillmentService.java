@@ -5,6 +5,7 @@ import software.sava.core.accounts.token.TokenAccount;
 import software.sava.core.tx.Instruction;
 import software.sava.rpc.json.http.response.AccountInfo;
 import software.sava.rpc.json.http.ws.SolanaRpcWebsocket;
+import systems.comodal.jsoniter.JIUtil;
 import systems.glam.sdk.GlamAccountClient;
 import systems.glam.sdk.StateAccountClient;
 import systems.glam.sdk.idl.programs.glam.mint.gen.types.RequestQueue;
@@ -108,7 +109,7 @@ final class SingleAssetFulfillmentService extends BaseFulfillmentService {
                    "baseSupply": %s,
                    "nav": "%s"
                   }""",
-              vaultName,
+              JIUtil.escapeJson(vaultName),
               vaultMintSupply.toPlainString(),
               vaultHoldings.toPlainString(),
               nav.toPlainString()
