@@ -34,6 +34,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -1815,6 +1816,217 @@ final class GlobalConfigCacheTests {
     assertNull(lookup.get());
     assertNull(called.get(), "an invalidation is reported once, by whoever made it");
     assertEquals(List.of(), LOG_RECORDS.records);
+    assertUnlocked(cache);
+  }
+
+  private static GlobalConfigListener throwingListener(final List<ListenerCall> calls) {
+    final var recording = recordingListener(calls);
+    return (GlobalConfigListener) java.lang.reflect.Proxy.newProxyInstance(
+        GlobalConfigListener.class.getClassLoader(),
+        new Class<?>[]{GlobalConfigListener.class},
+        (proxy, method, args) -> switch (method.getName()) {
+          case "hashCode" -> System.identityHashCode(proxy);
+          case "equals" -> proxy == args[0];
+          default -> {
+            method.invoke(recording, args);
+            throw new UnsupportedOperationException("listener failed in " + method.getName());
+          }
+        }
+    );
+  }
+
+  private static byte[] withAdded(final AssetMeta... added) {
+    final var metas = GlobalConfig.read(globalConfigData, 0).assetMetas();
+    final var extended = Arrays.copyOf(metas, metas.length + added.length);
+    System.arraycopy(added, 0, extended, metas.length, added.length);
+    return withAssetMetas(extended);
+  }
+
+  private static AssetMeta meta(final PublicKey asset,
+                                final int decimals,
+                                final PublicKey oracle,
+                                final OracleSource source) {
+    return new AssetMeta(asset, decimals, oracle, source, 30, 0, GlobalConfig.read(globalConfigData, 0).assetMetas()[0].padding());
+  }
+
+  private static byte[] withLast(final AssetMeta last) {
+    final var metas = GlobalConfig.read(globalConfigData, 0).assetMetas();
+    metas[metas.length - 1] = last;
+    return withAssetMetas(metas);
+  }
+
+  /// Whatever its listeners do, a cache drops the config that it rejects, installs the one that it
+  /// accepts, and tells every listener.
+  @Test
+  void aFailingListenerDoesNotDecideWhatBecomesOfAConfig(@TempDir final Path tempDir) {
+    final var metas = GlobalConfig.read(globalConfigData, 0).assetMetas();
+    final var first = metas[0];
+    final var last = metas[metas.length - 1];
+    assertEquals(1, Arrays.stream(metas).filter(meta -> meta.asset().equals(last.asset())).count());
+    final PublicKey mint = newKey(91), otherMint = newKey(92), oracle = newKey(93), otherOracle = newKey(94), knownMint = newKey(95);
+    final var lazer = OracleSource.PythLazer;
+    final var pull = OracleSource.PythPull;
+
+    final var rejected = Map.of(
+        "onDecimalsChange", withFirstAssetDecimalsBumped(),
+        "onInconsistentOracleSource", withFirstOracleSource(pull),
+        "onInvalidOracleSource", withAdded(meta(mint, 5, oracle, OracleSource.Pyth)),
+        "onInconsistentOracleSourceAcrossConfigs", withAdded(meta(mint, 5, first.oracle(), pull)),
+        "onInconsistentOracleSourceWithinConfig", withAdded(meta(mint, 5, oracle, lazer), meta(otherMint, 5, oracle, pull)),
+        "onDuplicateOracleForAsset", withAdded(meta(mint, 5, oracle, lazer), meta(mint, 5, oracle, lazer)),
+        "onInconsistentDecimalsWithinConfig", withAdded(meta(mint, 5, oracle, lazer), meta(mint, 6, otherOracle, lazer)),
+        "onInconsistentDecimals", withLast(meta(last.asset(), last.decimals() + 1, oracle, lazer)),
+        "onDecimalsDoNotMatchMint", withAdded(meta(knownMint, 5, oracle, lazer))
+    );
+    final var updates = new HashMap<>(rejected);
+    updates.putAll(Map.of(
+        "onAssetMetaRemoved", withAssetMetas(Arrays.copyOf(metas, metas.length - 1)),
+        "onAssetMetaAdded", withAdded(meta(mint, 5, oracle, lazer)),
+        "onOracleConfigurationChange", withLast(withPriority(last, last.priority() + 1)),
+        "onUnexpectedOracleChange", withLast(meta(mint, 5, oracle, lazer))
+    ));
+
+    for (final var entry : updates.entrySet()) {
+      final var name = entry.getKey();
+      final var mintCache = new InMemoryMintCache();
+      mintCache.setGet(MintContext.createContext(SolanaAccounts.MAIN_NET, knownMint, 6, 0));
+      final var cache = createCache(tempDir, mintCache, recordingFetcher(new ArrayList<>()), Duration.ofSeconds(30));
+      final var calls = List.of(new ArrayList<ListenerCall>(), new ArrayList<ListenerCall>());
+      calls.forEach(each -> cache.subscribe(throwingListener(each)));
+      final long slot = cache.globalConfigUpdate().slot() + 1;
+      final var account = accountInfo(slot, GlamAccounts.MAIN_NET.configProgram(), entry.getValue());
+      assertDoesNotThrow(() -> cache.accept(account), name);
+      calls.forEach(each -> assertEquals(name, each.getLast().name()));
+      assertEquals(names(calls.getFirst()), names(calls.getLast()));
+      if (rejected.containsKey(name)) {
+        assertNull(cache.globalConfig(), name);
+        assertNull(cache.assetMetaMap, name);
+      } else {
+        assertEquals(slot, cache.globalConfig().slot(), name);
+        assertArrayEquals(entry.getValue(), cache.globalConfig().data(), name);
+      }
+      assertUnlocked(cache);
+    }
+  }
+
+  /// Lets `reaction` run once, on the thread and under the lock of the `accept` that calls the listener.
+  private static GlobalConfigListener reacting(final Runnable reaction) {
+    final var pending = new AtomicReference<>(reaction);
+    final Runnable once = () -> {
+      final var next = pending.getAndSet(null);
+      if (next != null) {
+        next.run();
+      }
+    };
+    return new GlobalConfigListener() {
+      @Override
+      public void onAssetMetaAdded(final long slot,
+                                   final AssetMetaContext[] previous,
+                                   final AssetMetaContext[] latest) {
+        once.run();
+      }
+
+      @Override
+      public void onDecimalsChange(final long slot, final AssetMetaContext previous, final AssetMetaContext latest) {
+        once.run();
+      }
+    };
+  }
+
+  /// A listener that looks a mint up can find that its decimals contradict the config in use. The
+  /// update it was being told of does not bring the cache back, whether or not the listener handles
+  /// the failed lookup.
+  @Test
+  void anUpdateDoesNotReviveACacheThatItsListenerInvalidated(@TempDir final Path tempDir) {
+    final var globalConfigFile = FileUtils.resolveCompressedAccountPath(tempDir, GLOBAL_CONFIG_KEY);
+    final var nineDecimals = MintContext.createContext(SolanaAccounts.MAIN_NET, USDC, 9, 0);
+    final var update = withAdded(meta(newKey(91), 5, newKey(93), OracleSource.PythLazer));
+    for (final boolean handled : new boolean[]{false, true}) {
+      final var fetched = new ArrayList<List<PublicKey>>();
+      final var cache = createCache(tempDir, NULL_MINT_CACHE, recordingFetcher(fetched), Duration.ofSeconds(30));
+      fetched.clear();
+      final long slot = cache.globalConfigUpdate().slot();
+      cache.subscribe(reacting(() -> {
+            if (handled) {
+              assertThrows(IllegalStateException.class, () -> cache.topPriorityForMintChecked(nineDecimals));
+            } else {
+              cache.topPriorityForMintChecked(nineDecimals);
+            }
+          }
+      ));
+      cache.accept(accountInfo(slot + 1, GlamAccounts.MAIN_NET.configProgram(), update));
+
+      assertLogged("GlobalConfig decimals for Asset does not match Mint");
+      assertNull(cache.globalConfig());
+      assertNull(cache.assetMetaMap);
+      assertArrayEquals(globalConfigData, FileUtils.readAccountData(globalConfigFile).data(), "the file keeps the older config");
+      assertEquals(List.of(), fetched);
+      assertUnlocked(cache);
+      LOG_RECORDS.records.clear();
+    }
+  }
+
+  /// What a listener delivers while an update is being checked is decided first. The update then
+  /// neither replaces nor invalidates a config that was seen at its own slot or later.
+  @Test
+  void anUpdateGivesWayToOneThatItsListenerDelivered(@TempDir final Path tempDir) {
+    final var configProgram = GlamAccounts.MAIN_NET.configProgram();
+    final var added = withAdded(meta(newKey(91), 5, newKey(93), OracleSource.PythLazer));
+    final var otherAdded = withAdded(meta(newKey(92), 5, newKey(94), OracleSource.PythLazer));
+    for (final var update : List.of(added, withFirstAssetDecimalsBumped())) {
+      final boolean valid = update == added;
+      for (final var delivered : List.of(globalConfigData, otherAdded)) {
+        for (final int offset : new int[]{-1, 0, 1}) {
+          final var cache = createCache(tempDir);
+          final long slot = cache.globalConfigUpdate().slot() + 10;
+          cache.subscribe(reacting(() -> cache.accept(accountInfo(slot + offset, configProgram, delivered))));
+          cache.accept(accountInfo(slot, configProgram, update));
+
+          final var fixture = "valid " + valid + ", new config delivered " + (delivered == otherAdded) + ", offset " + offset;
+          if (offset < 0 && delivered == globalConfigData) {
+            // the config in use, seen again before this update's slot, holds nothing back
+            assertArrayEquals(valid ? update : null, valid ? cache.globalConfig().data() : null, fixture);
+            assertEquals(valid, cache.globalConfig() != null, fixture);
+          } else {
+            assertNotNull(cache.globalConfig(), fixture);
+            assertArrayEquals(delivered, cache.globalConfig().data(), fixture);
+            cache.accept(accountInfo(slot + offset, configProgram, added));
+            assertArrayEquals(delivered, cache.globalConfig().data(), fixture + ": its slot is remembered");
+          }
+          assertUnlocked(cache);
+        }
+      }
+    }
+  }
+
+  @Test
+  void aFailingListenerDoesNotStopARotation(@TempDir final Path tempDir) {
+    final var cache = createCache(tempDir);
+    final var config = GlobalConfig.read(globalConfigData, 0);
+    final var retired = config.assetMetas().clone();
+    retired[0] = withPriority(retired[0], -1);
+    final var rotated = config.assetMetas().clone();
+    rotated[0] = meta(retired[0].asset(), retired[0].decimals(), newKey(96), retired[0].oracleSource());
+    final var calls = List.of(new ArrayList<ListenerCall>(), new ArrayList<ListenerCall>());
+    assertNotNull(GlobalConfigCacheImpl.createMapChecked(
+        1L, contexts(config, retired), cache.assetMetaMap, contexts(config, rotated), NULL_MINT_CACHE,
+        calls.stream().map(GlobalConfigCacheTests::throwingListener).collect(Collectors.toSet())
+    ));
+    calls.forEach(each -> assertEquals(List.of("onOracleEntryRotation"), names(each)));
+  }
+
+  @Test
+  void aFailingListenerDoesNotHideWhyALookupFailed(@TempDir final Path tempDir) {
+    final var cache = createCache(tempDir);
+    final var calls = List.of(new ArrayList<ListenerCall>(), new ArrayList<ListenerCall>());
+    calls.forEach(each -> cache.subscribe(throwingListener(each)));
+    final var failure = assertThrows(
+        IllegalStateException.class,
+        () -> cache.topPriorityForMintChecked(MintContext.createContext(SolanaAccounts.MAIN_NET, USDC, 9, 0))
+    );
+    assertTrue(failure.getMessage().contains("does not match Mint"), failure::getMessage);
+    calls.forEach(each -> assertEquals(List.of("onInvalidDecimals"), names(each)));
+    assertNull(cache.globalConfig());
     assertUnlocked(cache);
   }
 

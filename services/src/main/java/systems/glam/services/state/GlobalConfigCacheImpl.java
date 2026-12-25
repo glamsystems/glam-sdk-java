@@ -158,6 +158,18 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
     return topPriorityForMint(solanaAccounts.wrappedSolTokenMint());
   }
 
+  /// A listener that fails must not keep the news from the others, nor decide what becomes of the
+  /// config that it hears of.
+  private static void notify(final Set<GlobalConfigListener> listeners, final Consumer<GlobalConfigListener> news) {
+    for (final var listener : listeners) {
+      try {
+        news.accept(listener);
+      } catch (final RuntimeException ex) {
+        logger.log(ERROR, "A GlobalConfig listener failed.", ex);
+      }
+    }
+  }
+
   private AssetMetaContext topPriorityForMintChecked(final PublicKey mint, final int mintDecimals) {
     final AssetMetaContext assetMeta;
     readLock.lock();
@@ -197,9 +209,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
           mintDecimals, assetMeta.toJson()
       );
       logger.log(ERROR, msg);
-      for (final var listener : listeners) {
-        listener.onInvalidDecimals(mint, mintDecimals, assetMeta, globalConfigUpdate);
-      }
+      notify(listeners, listener -> listener.onInvalidDecimals(mint, mintDecimals, assetMeta, globalConfigUpdate));
       throw new IllegalStateException(msg);
     } finally {
       writeLock.unlock();
@@ -294,9 +304,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
           Long.toUnsignedString(slot), previousAssetMetaContexts.length, assetMetaContexts.length
       );
       logger.log(ERROR, msg);
-      for (final var listener : listeners) {
-        listener.onAssetMetaRemoved(slot, previousAssetMetaContexts, assetMetaContexts);
-      }
+      notify(listeners, listener -> listener.onAssetMetaRemoved(slot, previousAssetMetaContexts, assetMetaContexts));
       // return null; TODO: Currently allowed in production env, return null once updated.
     }
 
@@ -323,9 +331,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
               previous.toJson(), current.toJson()
           );
           logger.log(ERROR, msg);
-          for (final var listener : listeners) {
-            listener.onDecimalsChange(slot, previous, current);
-          }
+          notify(listeners, listener -> listener.onDecimalsChange(slot, previous, current));
           return null;
         } else if (previous.oracleSource() != current.oracleSource()) {
           final var msg = String.format("""
@@ -342,9 +348,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
               previous.toJson(), current.toJson()
           );
           logger.log(ERROR, msg);
-          for (final var listener : listeners) {
-            listener.onInconsistentOracleSource(slot, previous, current);
-          }
+          notify(listeners, listener -> listener.onInconsistentOracleSource(slot, previous, current));
           return null;
         }
         // Consistent OracleSource types are checked below.
@@ -361,9 +365,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
                   previous.toJson(), current.toJson()
               )
           );
-          for (final var listener : listeners) {
-            listener.onOracleConfigurationChange(slot, previous, current, assetMetaContexts);
-          }
+          notify(listeners, listener -> listener.onOracleConfigurationChange(slot, previous, current, assetMetaContexts));
         }
       } else if (previous.priority() < 0) {
         final var msg = String.format("""
@@ -377,9 +379,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
             Long.toUnsignedString(slot), i, previous.toJson(), current.toJson()
         );
         logger.log(INFO, msg);
-        for (final var listener : listeners) {
-          listener.onOracleEntryRotation(slot, previous, current, assetMetaContexts);
-        }
+        notify(listeners, listener -> listener.onOracleEntryRotation(slot, previous, current, assetMetaContexts));
       } else {
         final var msg = String.format("""
                 {
@@ -394,9 +394,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
             previous.toJson(), current.toJson()
         );
         logger.log(ERROR, msg);
-        for (final var listener : listeners) {
-          listener.onUnexpectedOracleChange(slot, previous, current, assetMetaContexts);
-        }
+        notify(listeners, listener -> listener.onUnexpectedOracleChange(slot, previous, current, assetMetaContexts));
         // return null; TODO: Currently allowed in production env, return null once updated.
       }
     }
@@ -415,9 +413,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
             )
         );
       }
-      for (final var listener : listeners) {
-        listener.onAssetMetaAdded(slot, previousAssetMetaContexts, assetMetaContexts);
-      }
+      notify(listeners, listener -> listener.onAssetMetaAdded(slot, previousAssetMetaContexts, assetMetaContexts));
     }
 
     final var assetMetaMap = createMapChecked(slot, assetMetaContexts, previousOracleSourceMap, mintCache, listeners);
@@ -445,9 +441,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
               previousMetas[0].toJson(), assetMetas[0].toJson()
           );
           logger.log(ERROR, msg);
-          for (final var listener : listeners) {
-            listener.onInconsistentDecimals(slot, previousMetas[0], assetMetas[0]);
-          }
+          notify(listeners, listener -> listener.onInconsistentDecimals(slot, previousMetas[0], assetMetas[0]));
           return null;
         }
       }
@@ -523,9 +517,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
             Long.toUnsignedString(slot), mintContext.decimals(), i, assetMeta.toJson()
         );
         logger.log(ERROR, msg);
-        for (final var listener : listeners) {
-          listener.onDecimalsDoNotMatchMint(slot, mintContext, assetMeta);
-        }
+        notify(listeners, listener -> listener.onDecimalsDoNotMatchMint(slot, mintContext, assetMeta));
         return null;
       }
 
@@ -540,9 +532,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
             Long.toUnsignedString(slot), i, assetMeta.toJson()
         );
         logger.log(ERROR, msg);
-        for (final var listener : listeners) {
-          listener.onInvalidOracleSource(slot, assetMeta);
-        }
+        notify(listeners, listener -> listener.onInvalidOracleSource(slot, assetMeta));
         return null;
       }
       final var mint = assetMeta.asset();
@@ -565,9 +555,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
             i, assetMeta.toJson()
         );
         logger.log(ERROR, msg);
-        for (final var listener : listeners) {
-          listener.onInconsistentOracleSourceAcrossConfigs(slot, previousOracleSource, assetMeta);
-        }
+        notify(listeners, listener -> listener.onInconsistentOracleSourceAcrossConfigs(slot, previousOracleSource, assetMeta));
         return null;
       }
 
@@ -585,9 +573,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
             otherMeta.toJson(), assetMeta.toJson()
         );
         logger.log(ERROR, msg);
-        for (final var listener : listeners) {
-          listener.onInconsistentOracleSourceWithinConfig(slot, otherMeta, assetMeta);
-        }
+        notify(listeners, listener -> listener.onInconsistentOracleSourceWithinConfig(slot, otherMeta, assetMeta));
         return null;
       }
 
@@ -608,9 +594,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
                 entry.toJson(), assetMeta.toJson()
             );
             logger.log(ERROR, msg);
-            for (final var listener : listeners) {
-              listener.onDuplicateOracleForAsset(slot, entry, assetMeta);
-            }
+            notify(listeners, listener -> listener.onDuplicateOracleForAsset(slot, entry, assetMeta));
             return null;
           }
         }
@@ -641,9 +625,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
               refMeta.toJson(), assetMeta.toJson()
           );
           logger.log(ERROR, msg);
-          for (final var listener : listeners) {
-            listener.onInconsistentDecimalsWithinConfig(slot, refMeta, assetMeta);
-          }
+          notify(listeners, listener -> listener.onInconsistentDecimalsWithinConfig(slot, refMeta, assetMeta));
           return null;
         }
       }
@@ -747,14 +729,7 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
           // latestSlot stays: a config from before this slot is still newer than the current one
           this.refusedData = data;
           logUnknownOracleSource(slot, unknownSource);
-          for (final var listener : listeners) {
-            try {
-              listener.onUnknownOracleSource(slot, unknownSource);
-            } catch (final RuntimeException ex) {
-              // not repeated for the next delivery, so the others must still hear of it
-              logger.log(ERROR, "GlobalConfig listener failed handling an unknown oracle source.", ex);
-            }
-          }
+          notify(listeners, listener -> listener.onUnknownOracleSource(slot, unknownSource));
           return;
         }
 
@@ -772,6 +747,10 @@ final class GlobalConfigCacheImpl implements GlobalConfigCache, Consumer<Account
             this.mintCache,
             this.listeners
         );
+        // a listener may have invalidated the cache, or delivered another update, during the check
+        if (this.globalConfigUpdate != previousConfigUpdate || Long.compareUnsigned(slot, latestSlot) <= 0) {
+          return;
+        }
         if (assetMetaMap == null) {
           this.globalConfigUpdate = null;
           this.assetMetaMap = null;
