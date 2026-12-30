@@ -253,7 +253,7 @@ final class GlamJupiterProgramClientTests {
   }
 
   private static KaminoReserveRefresh reserve(final int id, final PublicKey scopePrices) {
-    return new KaminoReserveRefresh(key(id), key(id + 100), key(id + 200), null, null, null, scopePrices);
+    return new KaminoReserveRefresh(key(id), key(id + 100), key(id + 200), scopePrices);
   }
 
   /// A reserve that prices a role is refreshed in front of the swap, once however many roles it
@@ -320,28 +320,28 @@ final class GlamJupiterProgramClientTests {
     assertEquals(1, client.swap(contextBuilder(key(21)).inputTokenOracleKey(key(32)).create()).size());
   }
 
-  /// Each oracle a reserve's configuration names rides in its own position, and only an empty
-  /// position takes the lending program's address; the batch refreshes a reserve once however
-  /// many times it is listed, in first-seen order.
+  /// The Scope feed rides in the last position, the three before it carry the lending program's
+  /// address, as does the last for a reserve without a feed; the batch refreshes a reserve once
+  /// however many times it is listed, in first-seen order.
   @Test
-  void aReserveForwardsEveryConfiguredOracleAndTheBatchListsItOnce() {
+  void aReserveForwardsItsScopeFeedAndTheBatchListsItOnce() {
     final var lendingProgram = KaminoAccounts.MAIN_NET.kLendProgram();
-    final var full = new KaminoReserveRefresh(key(61), key(62), key(63), key(64), key(65), key(66), key(67));
+    final var priced = new KaminoReserveRefresh(key(61), key(62), key(63), key(67));
     assertEquals(
-        List.of(createWrite(key(61)), createRead(key(62)), createRead(key(64)), createRead(key(65)), createRead(key(66)), createRead(key(67))),
-        full.accounts(lendingProgram)
+        List.of(createWrite(key(61)), createRead(key(62)), createRead(lendingProgram), createRead(lendingProgram), createRead(lendingProgram), createRead(key(67))),
+        priced.accounts(lendingProgram)
     );
-    final var pythOnly = new KaminoReserveRefresh(key(71), key(72), key(73), key(74), null, null, null);
+    final var feedless = new KaminoReserveRefresh(key(71), key(72), key(73), null);
     assertEquals(
-        List.of(createWrite(key(71)), createRead(key(72)), createRead(key(74)), createRead(lendingProgram), createRead(lendingProgram), createRead(lendingProgram)),
-        pythOnly.accounts(lendingProgram)
+        List.of(createWrite(key(71)), createRead(key(72)), createRead(lendingProgram), createRead(lendingProgram), createRead(lendingProgram), createRead(lendingProgram)),
+        feedless.accounts(lendingProgram)
     );
 
     final var batch = KaminoReserveRefresh.refreshInstruction(
-        KaminoAccounts.MAIN_NET.invokedKLendProgram(), List.of(pythOnly, full, pythOnly, full));
+        KaminoAccounts.MAIN_NET.invokedKLendProgram(), List.of(feedless, priced, feedless, priced));
     assertEquals(lendingProgram, batch.programId().publicKey());
-    final var expected = new ArrayList<>(pythOnly.accounts(lendingProgram));
-    expected.addAll(full.accounts(lendingProgram));
+    final var expected = new ArrayList<>(feedless.accounts(lendingProgram));
+    expected.addAll(priced.accounts(lendingProgram));
     assertEquals(expected, batch.accounts(), "each reserve once, in first-seen order");
     assertFalse(KaminoLendingProgram.RefreshReservesBatchIxData.read(batch).skipPriceUpdates());
     assertEquals(9, batch.data().length, "the discriminator and the one flag byte");
@@ -361,8 +361,7 @@ final class GlamJupiterProgramClientTests {
   }
 
   /// A reserve's refresh accounts come from its own bytes: the mainnet SOL reserve names its market
-  /// and a Scope feed, and no Pyth or Switchboard oracle, which the accounts hand the lending
-  /// program's address in place of.
+  /// and a Scope feed.
   @Test
   void aReserveRefreshIsReadFromTheReserve() {
     final var reserveKey = fromBase58Encoded("d4A2prbA2whesmvHaL88BH6Ewn5N4bTSU2Ze8P6Bc4Q");
@@ -372,9 +371,6 @@ final class GlamJupiterProgramClientTests {
     assertEquals(reserveKey, refresh.reserve());
     assertEquals(fromBase58Encoded("7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"), refresh.lendingMarket());
     assertEquals(SOLANA_ACCOUNTS.wrappedSolTokenMint(), refresh.liquidityMint());
-    assertNull(refresh.pythOracle());
-    assertNull(refresh.switchboardPriceOracle());
-    assertNull(refresh.switchboardTwapOracle());
     final var scope = fromBase58Encoded("3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH");
     assertEquals(scope, refresh.scopePrices());
     final var lendingProgram = KaminoAccounts.MAIN_NET.kLendProgram();
@@ -387,15 +383,12 @@ final class GlamJupiterProgramClientTests {
     );
 
     // Kamino's other empty spelling, the nu111... null key its manager writes into unused
-    // positions, is empty too: the lending program takes only its own address as none, so a
-    // reserve carrying it in a position must hand the program's address there, not the null key
+    // positions, is empty too: the position carries the lending program's address
     final var nulled = data.clone();
     final int tokenInfo = Reserve.CONFIG_OFFSET + software.sava.idl.clients.kamino.lend.gen.types.ReserveConfig.TOKEN_INFO_OFFSET;
     final var nullKey = KaminoAccounts.NULL_KEY.toByteArray();
-    System.arraycopy(nullKey, 0, nulled, tokenInfo + software.sava.idl.clients.kamino.lend.gen.types.TokenInfo.PYTH_CONFIGURATION_OFFSET, nullKey.length);
     System.arraycopy(nullKey, 0, nulled, tokenInfo + software.sava.idl.clients.kamino.lend.gen.types.TokenInfo.SCOPE_CONFIGURATION_OFFSET, nullKey.length);
     final var nulledRefresh = KaminoReserveRefresh.of(Reserve.read(reserveKey, nulled));
-    assertNull(nulledRefresh.pythOracle());
     assertNull(nulledRefresh.scopePrices());
     assertEquals(
         List.of(createWrite(reserveKey), createRead(refresh.lendingMarket()),
@@ -484,8 +477,8 @@ final class GlamJupiterProgramClientTests {
   @Test
   void aReserveNamedByDistinctRecordsIsRefreshedOnce() {
     final var lendingProgram = KaminoAccounts.MAIN_NET.kLendProgram();
-    final var first = new KaminoReserveRefresh(key(41), key(141), key(241), null, null, null, key(51));
-    final var second = new KaminoReserveRefresh(key(41), key(142), key(242), key(64), null, null, null);
+    final var first = new KaminoReserveRefresh(key(41), key(141), key(241), key(51));
+    final var second = new KaminoReserveRefresh(key(41), key(142), key(242), null);
     assertNotEquals(first, second, "the same reserve under two decodes");
 
     final var batch = KaminoReserveRefresh.refreshInstruction(

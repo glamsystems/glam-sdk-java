@@ -196,19 +196,19 @@ final class GlamSuppliedAccountsTests {
     final var decoded = new ArrayList<PublicKey>();
     final Function<PublicKey, KaminoReserveRefresh> decodedReserves = reserve -> {
       decoded.add(reserve);
-      return new KaminoReserveRefresh(reserve, key(70), reserve.equals(usdcReserve) ? USDC : WSOL, null, null, null, key(72));
+      return new KaminoReserveRefresh(reserve, key(70), reserve.equals(usdcReserve) ? USDC : WSOL, key(72));
     };
     final var refresh = supplier.kaminoReserveRefresh(invokedLending, decodedReserves);
     assertEquals(List.of(usdcReserve, solReserve), decoded);
     assertEquals(lendingProgram, refresh.programId().publicKey());
-    final var expected = new ArrayList<>(new KaminoReserveRefresh(usdcReserve, key(70), USDC, null, null, null, key(72)).accounts(lendingProgram));
-    expected.addAll(new KaminoReserveRefresh(solReserve, key(70), WSOL, null, null, null, key(72)).accounts(lendingProgram));
+    final var expected = new ArrayList<>(new KaminoReserveRefresh(usdcReserve, key(70), USDC, key(72)).accounts(lendingProgram));
+    expected.addAll(new KaminoReserveRefresh(solReserve, key(70), WSOL, key(72)).accounts(lendingProgram));
     assertEquals(expected, refresh.accounts());
 
     var refused = assertThrows(IllegalStateException.class, () -> supplier.kaminoReserveRefresh(invokedLending, reserve -> null));
     assertEquals("Reserve " + usdcReserve + " was chosen as an oracle but not decoded; fetch it before building the transaction.", refused.getMessage());
     refused = assertThrows(IllegalStateException.class, () -> supplier.kaminoReserveRefresh(invokedLending,
-            reserve -> new KaminoReserveRefresh(reserve, key(70), MSOL, null, null, null, key(72))
+            reserve -> new KaminoReserveRefresh(reserve, key(70), MSOL, key(72))
         )
     );
     assertEquals("Reserve " + usdcReserve + " was chosen to price " + USDC + ", but its liquidity mint is " + MSOL + "; the handler would refuse it (InvalidPricingOracle).", refused.getMessage());
@@ -224,7 +224,7 @@ final class GlamSuppliedAccountsTests {
     final var built = supplier.withKaminoRefresh(mapped, invokedLending, decodedReserves);
     assertEquals(2, built.size(), "the refresh leads the build");
     assertEquals(lendingProgram, built.getFirst().programId().publicKey());
-    assertEquals(new KaminoReserveRefresh(solReserve, key(70), WSOL, null, null, null, key(72)).accounts(lendingProgram).subList(0, 2), built.getFirst().accounts().subList(0, 2));
+    assertEquals(new KaminoReserveRefresh(solReserve, key(70), WSOL, key(72)).accounts(lendingProgram).subList(0, 2), built.getFirst().accounts().subList(0, 2));
     assertSame(mapped.getFirst(), built.get(1));
     assertThrows(UnsupportedOperationException.class, () -> built.add(mapped.getFirst()));
   }
