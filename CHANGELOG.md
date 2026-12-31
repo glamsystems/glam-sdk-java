@@ -1,5 +1,51 @@
 # Changelog
 
+## [25.28.0](https://github.com/glamsystems/glam-sdk-java/compare/25.27.0...25.28.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sdk:** the KaminoReserveRefresh constructor takes the reserve, its lending market, its liquidity mint and its Scope feed. pythOracle(), switchboardPriceOracle() and switchboardTwapOracle() are gone.
+* remove unused public methods
+* **sdk:** honour delegate expiry in permission checks
+* **sdk:** remove what was left of Drift
+
+### Features
+
+* **sdk:** honour delegate expiry in permission checks ([a58b243](https://github.com/glamsystems/glam-sdk-java/commit/a58b243d7cf0f81263f4bb18d80f8e556016b6d0))
+
+
+### Bug Fixes
+
+* **sdk:** accept a state account that lists an integration twice ([d27c7dd](https://github.com/glamsystems/glam-sdk-java/commit/d27c7dd56a38d0acfaa8fda3c1d99cf69a78c607))
+* **sdk:** add up a delegate's repeated grants ([f7df995](https://github.com/glamsystems/glam-sdk-java/commit/f7df995cb0d3082a14813581fb92b295fe15752c))
+* **sdk:** refresh Kamino reserves without Pyth and Switchboard oracles ([65447e4](https://github.com/glamsystems/glam-sdk-java/commit/65447e41aa01885a3f0fd90ed6defb0bd73f857a))
+* **services:** answer a request for an always-fetched account while the fetcher is idle ([db820dc](https://github.com/glamsystems/glam-sdk-java/commit/db820dc4cbbf6a1fd1564318bef7279585c9b1c4))
+* **services:** answer null from getByIndex once the global config is invalidated ([45d5346](https://github.com/glamsystems/glam-sdk-java/commit/45d53466160535e99584dab95eb3f69e4de421cd))
+* **services:** check a mint's decimals against the current global config before dropping it ([52b311b](https://github.com/glamsystems/glam-sdk-java/commit/52b311b32e32418b1372a70f698bc95c79001a83))
+* **services:** copy a long account list when it is queued ([fe27b2c](https://github.com/glamsystems/glam-sdk-java/commit/fe27b2cff9950af5f221fd17ee07626d060f6957))
+* **services:** do not hold up websocket updates while the fulfillment loop waits ([2557b96](https://github.com/glamsystems/glam-sdk-java/commit/2557b96361c0e0beb45e667a4da072575aaab63b))
+* **services:** do not let a failing global config listener decide what becomes of a config ([c4e1f9a](https://github.com/glamsystems/glam-sdk-java/commit/c4e1f9a95738309539e51c69354db4f59cdf40fd))
+* **services:** end the call when a batch is refused for its size ([87ec8b3](https://github.com/glamsystems/glam-sdk-java/commit/87ec8b3f890fad7c048759c76f67ea16a4115096))
+* **services:** fetch the mints a global config loaded from disk is missing ([591fa31](https://github.com/glamsystems/glam-sdk-java/commit/591fa31bc45fdbea1d04b384b311c1b086249256))
+* **services:** ignore accounts delivered after the global config was invalidated ([d1622be](https://github.com/glamsystems/glam-sdk-java/commit/d1622be0e2ad194b079164b21c815a0f43bd7399))
+* **services:** keep a late global config from replacing a newer one ([9583868](https://github.com/glamsystems/glam-sdk-java/commit/9583868981cbdb6203cd7dad5f5e45520a2fb4f4))
+* **services:** keep the current global config when an update has an unknown oracle source ([266ef1f](https://github.com/glamsystems/glam-sdk-java/commit/266ef1fdf5d0a5f11bed3cb7d70626587945e342))
+* **services:** log a vault's NAV as valid JSON whatever the vault is called ([a6c9242](https://github.com/glamsystems/glam-sdk-java/commit/a6c9242f62aa17000ee635583cfea323dc4543f6))
+* **services:** log every global config event as valid JSON ([5e2e5e3](https://github.com/glamsystems/glam-sdk-java/commit/5e2e5e3c1ddef0f740fee0a475d9995c10debc28))
+* **services:** never keep or load a global config that was rejected ([4577a07](https://github.com/glamsystems/glam-sdk-java/commit/4577a072aa6b919d42194524208a8d1c4d76e6a4))
+* **services:** never leave part of an entry in a cache file ([d4b97e9](https://github.com/glamsystems/glam-sdk-java/commit/d4b97e9fe6f0e9f2b6772ff1d701a235cf14184c))
+* **services:** reject an oracle source change in a global config that lost entries ([ec98fd3](https://github.com/glamsystems/glam-sdk-java/commit/ec98fd36c67114c6bbda1cf3d3675b7447c566ab))
+* **services:** report a websocket manager that closed itself ([35e2208](https://github.com/glamsystems/glam-sdk-java/commit/35e2208296723d953e815caaba0a4e93268d4b5d))
+* **services:** send nothing in a dry run ([1a91379](https://github.com/glamsystems/glam-sdk-java/commit/1a91379fc571f0d5cc07f9690d603acc31cf1a94))
+* **services:** start from a cache file that holds part of an entry ([a84d1c2](https://github.com/glamsystems/glam-sdk-java/commit/a84d1c20a276d292ad487cce762fbc7d233c480c))
+
+
+### Code Refactoring
+
+* remove unused public methods ([2cc3a38](https://github.com/glamsystems/glam-sdk-java/commit/2cc3a3868d1287c0a2714446c30f4c78e5263941))
+* **sdk:** remove what was left of Drift ([c672381](https://github.com/glamsystems/glam-sdk-java/commit/c67238160fb45260327efb07d4b4f559129b801f))
+
 ## [25.27.0](https://github.com/glamsystems/glam-sdk-java/compare/25.26.0...25.27.0) (2026-12-24)
 
 
